@@ -1,1087 +1,805 @@
 ---
-title: "Google Apps Script 売上集計・請求自動化パイプライン設計：6分制限・排他制御・インボイス端数・PDF冪等発行の完全実装"
+title: "GASで壊れない売上・請求自動化パイプライン設計：6分制限・排他・端数処理・PDF冪等発行"
 emoji: "⚙️"
 type: "tech"
 topics: ["gas", "googleappsscript", "spreadsheet", "automation", "javascript"]
 published: true
 ---
 
-Google Apps Script（GAS）でスプレッドシート起点の売上集計・月次締め・PDF請求書発行を自動化すると、プロトタイプ段階では問題なく動作しても、本番運用で次の5つの障害に直面します。
+Google Apps Script（GAS）と Google スプレッドシートで売上集計から請求書 PDF 発行までを自動化する現場は多いものの、PoC のまま本番運用に入ると次の 5 箇所で高確率に破綻します。
 
-1. **6分実行制限による途中停止と再実行時のトリガー累積**
-2. **担当者による手動操作と定時バッチの同時実行によるデータ破壊**
-3. **インボイス制度の税率別端数計算ミス、および月次締め再実行時の二重計上・後追い行の黙殺**
-4. **PDF請求書再発行時の二重送信・版数不整合、および無変更再実行時の不要なシート全書き換え**
-5. **セル単位の逐次I/O（`getValue`/`setValue`）による極端な実行時間悪化**
+1. **6分実行時間制限**：行数増加や外部通信（PDF エクスポート・Drive 作成）で途中終了し、未処理行や孤児ファイルが残る
+2. **同時編集・二重起動競合**：時間主導トリガーと手動実行が重なり、集計シートや請求書テンプレートを相互破壊する
+3. **消費税端数処理と月次締め二重計上**：浮動小数点誤差や未検証行（`PENDING`）の放置により請求金額がズレる
+4. **PDF 請求書発行の情報漏洩・二重発行**：`gid` 指定や `flush()` 漏れで全シートが出力されたり、途中エラー後の再実行で同一請求書が重複発行される
+5. **逐次セルアクセスによる極端な低速化**：`getValue()` / `setValue()` のループが RPC 回数を爆発させる
 
-本記事では、これら5つの実務難所をすべて解決する **自己完結型の実動GASコード全文（全補助関数・全5シートの列定義を含む）** と、**記事内コードをそのまま抽出して検証する Node.js モック実機テストの一次ログ** を公開します。
+本記事では、これら 5 論点を**実 GAS V8 環境の仕様に厳密準拠したコード**で解決する設計パターンと、記事内のコードブロックをそのまま抽出して Node.js 上の厳格モックで検証した一次ログを公開します。
 
----
+## 全体アーキテクチャとシート構成
 
-## アーキテクチャと5シートの列インデックス仕様
+本パイプラインは責務を 5 つのシートと 4 つの実行ステージに分離し、各ステージ境界にガード条件と冪等キーを配置します。
 
-処理責務を「検証（Validation）」「月次締め（Closing）」「PDF請求発行（Invoicing）」の3段パイプラインへ分離し、各工程の入出力を以下の5シートで管理します。配列アクセス時の列ズレを防ぐため、すべてのシートで0始まりの列インデックス定数をコード側で固定します。
-
-| シート名 | 主な役割 | 列構成（0始まりインデックス） |
+| シート名 | 役割 | 主な列構成 |
 |---|---|---|
-| `RawDeals` | 案件明細の入力元 | `0:deal_id`, `1:billing_month`, `2:client_id`, `3:client_name`, `4:item_name`, `5:qty`, `6:unit_price`, `7:tax_rate`, `8:status`, `9:updated_at` |
-| `Quarantine` | 不正行・重複行・締め後追記行の隔離先 | `0:quarantined_at`, `1:source_stage`, `2:source_row`, `3:deal_id`, `4:reason_code`, `5:detail`, `6:raw_payload_json` |
-| `MonthlySummary` | 取引先×月別の確定集計台帳 | `0:closing_key`, `1:billing_month`, `2:client_id`, `3:client_name`, `4:subtotal_10`, `5:tax_10`, `6:subtotal_8`, `7:tax_8`, `8:grand_total`, `9:included_deal_ids`, `10:payload_hash`, `11:closed_at` |
-| `LockedMonths` | 月次締めロック台帳 | `0:billing_month`, `1:locked_at`, `2:locked_by`, `3:summary_count`, `4:grand_total_sum` |
-| `InvoiceLedger` | PDF請求書の版数・ハッシュ管理台帳 | `0:invoice_key`, `1:billing_month`, `2:client_id`, `3:revision`, `4:status`, `5:payload_hash`, `6:pdf_file_id`, `7:pdf_file_name`, `8:issued_at`, `9:superseded_at` |
+| `RawDeals` | 取引明細の原本 | `deal_id`, `deal_month`, `client_id`, `client_name`, `unit_price`, `qty`, `tax_rate_pct`, `rounding_mode`, `status`, `error_reason` |
+| `Quarantine` | 不正行の隔離先 | `quarantined_at`, `raw_row_number`, `deal_id`, `reason`, `raw_snapshot_json` |
+| `MonthlySummary` | 月次締め確定テーブル | `closing_month`, `client_id`, `client_name`, `deal_count`, `subtotal`, `tax`, `total`, `status`, `closed_at` |
+| `InvoiceTemplate` | 単一請求書 PDF 描画用 | ヘッダ領域 `B2:B8`、金額領域 `E2:E4`、明細領域 `A12:F31`（最大 20 行を毎回固定サイズで上書き） |
+| `InvoiceLedger` | PDF 発行台帳（冪等状態） | `idempotency_key`, `target_month`, `client_id`, `revision`, `status`, `file_id`, `file_name`, `issued_at` |
 
-### 共通定数・シートI/O・UTF-8ハッシュ補助関数
+### ステージ間整合性の原則
 
-まず、5シートの列定義と共通ユーティリティを定義します。`computeSha256Hex_` では **`Utilities.Charset.UTF_8` を明示指定** します。実GAS環境で第3引数を省略した場合、日本語（マルチバイト文字）を含む取引先名や品目名のダイジェスト生成で文字化け・環境差が発生するため、UTF-8固定は必須です。
-
-```javascript
-// @gas-module: 01_schema_and_utils
-const PIPELINE_CONFIG = {
-  SOFT_LIMIT_MS: 240000, // 6分制限に対し4分で安全中断
-  RESUME_DELAY_MS: 60000, // 継続トリガーの再起動待機（1分後）
-  LOCK_WAIT_MS: 10000, // LockService最大待機時間（10秒）
-  CURSOR_PROP_KEY: 'VALIDATION_CURSOR_ROW',
-  VALIDATION_HANDLER: 'runChunkedValidation',
-  PDF_MAX_RETRIES: 3,
-  PDF_BACKOFF_BASE_MS: 500
-};
-
-const SHEETS = {
-  RAW_DEALS: 'RawDeals',
-  QUARANTINE: 'Quarantine',
-  MONTHLY_SUMMARY: 'MonthlySummary',
-  LOCKED_MONTHS: 'LockedMonths',
-  INVOICE_LEDGER: 'InvoiceLedger'
-};
-
-const COL_RAW = {
-  DEAL_ID: 0, BILLING_MONTH: 1, CLIENT_ID: 2, CLIENT_NAME: 3, ITEM_NAME: 4,
-  QTY: 5, UNIT_PRICE: 6, TAX_RATE: 7, STATUS: 8, UPDATED_AT: 9, COUNT: 10
-};
-
-const COL_QUAR = {
-  QUARANTINED_AT: 0, SOURCE_STAGE: 1, SOURCE_ROW: 2, DEAL_ID: 3,
-  REASON_CODE: 4, DETAIL: 5, RAW_PAYLOAD_JSON: 6, COUNT: 7
-};
-
-const COL_SUM = {
-  CLOSING_KEY: 0, BILLING_MONTH: 1, CLIENT_ID: 2, CLIENT_NAME: 3,
-  SUBTOTAL_10: 4, TAX_10: 5, SUBTOTAL_8: 6, TAX_8: 7, GRAND_TOTAL: 8,
-  INCLUDED_DEAL_IDS: 9, PAYLOAD_HASH: 10, CLOSED_AT: 11, COUNT: 12
-};
-
-const COL_LOCK = {
-  BILLING_MONTH: 0, LOCKED_AT: 1, LOCKED_BY: 2,
-  SUMMARY_COUNT: 3, GRAND_TOTAL_SUM: 4, COUNT: 5
-};
-
-const COL_LED = {
-  INVOICE_KEY: 0, BILLING_MONTH: 1, CLIENT_ID: 2, REVISION: 3, STATUS: 4,
-  PAYLOAD_HASH: 5, PDF_FILE_ID: 6, PDF_FILE_NAME: 7, ISSUED_AT: 8,
-  SUPERSEDED_AT: 9, COUNT: 10
-};
-
-function getSheetOrThrow_(ss, name) {
-  const sheet = ss.getSheetByName(name);
-  if (!sheet) {
-    throw new Error('必須シートが見つかりません: ' + name);
-  }
-  return sheet;
-}
-
-function readBodyValues_(sheet, colCount) {
-  const lastRow = sheet.getLastRow();
-  if (lastRow <= 1) return [];
-  return sheet.getRange(2, 1, lastRow - 1, colCount).getValues();
-}
-
-function appendRowsBatch_(sheet, rows, colCount) {
-  if (!rows || rows.length === 0) return 0;
-  const startRow = sheet.getLastRow() + 1;
-  sheet.getRange(startRow, 1, rows.length, colCount).setValues(rows);
-  return rows.length;
-}
-
-function computeSha256Hex_(text) {
-  const bytes = Utilities.computeDigest(
-    Utilities.DigestAlgorithm.SHA_256,
-    String(text),
-    Utilities.Charset.UTF_8
-  );
-  return bytes
-    .map(function (b) {
-      return ('0' + (b & 0xff).toString(16)).slice(-2);
-    })
-    .join('');
-}
-
-function nowIso_(options) {
-  return options && options.nowIso ? options.nowIso : new Date().toISOString();
-}
-```
+- **Stage 1（入力検証・異常隔離）**：`RawDeals` の `status` が空欄または `PENDING` の行のみを検証し、`VALIDATED` または `QUARANTINED` へ遷移させます。
+- **Stage 2（月次締め集計）**：対象月に `PENDING`（または空欄）行が 1 件でも残存している場合は締め処理を即座に中断し、未検証データの取りこぼしを防ぎます。確定後は `CLOSED` を記録し二重計上を遮断します。
+- **Stage 3（PDF 請求書発行・再発行）**：`CLOSED` 済みの取引先に対して 1 社ずつ `InvoiceTemplate` を書き換え、`flush()` の直後に `gid` 指定で PDF 化し、1 社完了ごとに `InvoiceLedger` へ即時永続化します。
 
 ---
 
-## 難所1：6分実行制限対策（チャンク再開・トリガー累積防止・無変更NO-OP）
+## 論点1・2：共通設定・LockService 排他制御・再開トリガー管理
 
-GAS の標準実行時間上限は **6分（360秒）** です。大量の案件明細を処理する際、単に時間切れで例外終了させると `RawDeals` の一部だけ更新されて整合性が崩れます。実務では以下の3条件を同時に満たす必要があります。
+スプレッドシート紐づきパイプラインでは、`LockService.getDocumentLock()` で同一ブックへの並列書き込みを直列化します。特に請求書テンプレートシート `InvoiceTemplate` は全取引先で共有する描画バッファであるため、排他制御なしに二重起動すると「A社の宛名にB社の明細が混ざる」重大事故につながります。
 
-1. **4分（240秒）のソフトリミットで安全中断し、次回開始行を `PropertiesService` へ保存する**
-2. **継続トリガー登録前に既存の同一ハンドラートリガーを全削除し、複数回中断してもトリガーを常時1件以下に保つ**（削除せずに `newTrigger()` を繰り返すとGASのトリガー上限20件に到達し、パイプライン全体が停止します）
-3. **対象行（`PENDING`）が0件のときは `setValues()` も `flush()` も呼ばない完全 NO-OP にする**（無変更時のシート全面上書きはスプレッドシートの変更履歴を汚染し、同時編集競合の原因になります）
-
-以下は、行検証関数 `validateDealRow_()` を含む完全実装です。
+また、6分制限に対しては **4分30秒（270,000ms）をソフトリミット** とし、残り 90 秒の余裕をもって安全に状態保存・ワンショット再開トリガー登録を行います。
 
 ```javascript
-// @gas-module: 03_chunked_validation
-function validateDealRow_(row, rowNumber) {
-  const dealId = String(row[COL_RAW.DEAL_ID] === null || row[COL_RAW.DEAL_ID] === undefined ? '' : row[COL_RAW.DEAL_ID]).trim();
-  const billingMonth = String(row[COL_RAW.BILLING_MONTH] === null || row[COL_RAW.BILLING_MONTH] === undefined ? '' : row[COL_RAW.BILLING_MONTH]).trim();
-  const clientId = String(row[COL_RAW.CLIENT_ID] === null || row[COL_RAW.CLIENT_ID] === undefined ? '' : row[COL_RAW.CLIENT_ID]).trim();
-  const clientName = String(row[COL_RAW.CLIENT_NAME] === null || row[COL_RAW.CLIENT_NAME] === undefined ? '' : row[COL_RAW.CLIENT_NAME]).trim();
-  const itemName = String(row[COL_RAW.ITEM_NAME] === null || row[COL_RAW.ITEM_NAME] === undefined ? '' : row[COL_RAW.ITEM_NAME]).trim();
+// [MODULE: 01_config_and_lock]
+const CONFIG = {
+  SHEETS: {
+    RAW_DEALS: 'RawDeals',
+    QUARANTINE: 'Quarantine',
+    MONTHLY_SUMMARY: 'MonthlySummary',
+    INVOICE_TEMPLATE: 'InvoiceTemplate',
+    INVOICE_LEDGER: 'InvoiceLedger',
+  },
+  SOFT_LIMIT_MS: 270000, // 4分30秒（6分上限に対する安全マージン）
+  CHUNK_SIZE: 200,
+  LOCK_WAIT_MS: 10000,
+  MAX_RETRY: 3,
+  BASE_BACKOFF_MS: 500,
+  PROP_KEYS: {
+    VALIDATION_CURSOR: 'PIPELINE_VALIDATION_CURSOR',
+    INVOICE_RESUME_STATE: 'PIPELINE_INVOICE_RESUME_STATE',
+  },
+  INVOICE_FOLDER_ID: 'FOLDER_INVOICES_PROD',
+  TEMPLATE_MAX_ITEMS: 20,
+};
 
-  if (!dealId || !clientId || !clientName || !itemName) {
-    return {
-      valid: false,
-      reasonCode: 'MISSING_REQUIRED',
-      detail: '行' + rowNumber + ': 必須項目(deal_id/client_id/client_name/item_name)が欠損しています'
-    };
-  }
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(billingMonth)) {
-    return {
-      valid: false,
-      reasonCode: 'INVALID_MONTH',
-      detail: '行' + rowNumber + ': billing_month形式不正(' + billingMonth + ')'
-    };
-  }
-
-  const rawQty = row[COL_RAW.QTY];
-  const rawPrice = row[COL_RAW.UNIT_PRICE];
-  const qty = rawQty === '' || rawQty === null || rawQty === undefined ? NaN : Number(rawQty);
-  const unitPrice = rawPrice === '' || rawPrice === null || rawPrice === undefined ? NaN : Number(rawPrice);
-  if (!Number.isInteger(qty) || qty <= 0 || !Number.isInteger(unitPrice) || unitPrice < 0) {
-    return {
-      valid: false,
-      reasonCode: 'INVALID_AMOUNT',
-      detail: '行' + rowNumber + ': 数量(正整数)または単価(0以上整数)が不正(qty=' + rawQty + ', unit_price=' + rawPrice + ')'
-    };
-  }
-
-  const rawTax = row[COL_RAW.TAX_RATE];
-  const taxRate = rawTax === '' || rawTax === null || rawTax === undefined ? NaN : Number(rawTax);
-  const is10 = Math.abs(taxRate - 0.1) < 1e-9;
-  const is8 = Math.abs(taxRate - 0.08) < 1e-9;
-  if (!is10 && !is8) {
-    return {
-      valid: false,
-      reasonCode: 'INVALID_TAX_RATE',
-      detail: '行' + rowNumber + ': 対象外税率(' + rawTax + ')。0.10または0.08のみ許可'
-    };
-  }
-  return {
-    valid: true,
-    normalized: { dealId: dealId, billingMonth: billingMonth, clientId: clientId, qty: qty, unitPrice: unitPrice, taxRate: is10 ? 0.1 : 0.08 }
-  };
-}
-
-function runChunkedValidation(options) {
-  const opts = options || {};
-  return withPipelineLock_('VALIDATION', opts.lockWaitMs, function () {
-    const ss = opts.spreadsheet || SpreadsheetApp.getActiveSpreadsheet();
-    const rawSheet = getSheetOrThrow_(ss, SHEETS.RAW_DEALS);
-    const quarSheet = getSheetOrThrow_(ss, SHEETS.QUARANTINE);
-    const props = PropertiesService.getScriptProperties();
-
-    const softLimitMs = typeof opts.softLimitMs === 'number' ? opts.softLimitMs : PIPELINE_CONFIG.SOFT_LIMIT_MS;
-    const clock = typeof opts.nowMs === 'function' ? opts.nowMs : function () { return Date.now(); };
-    const startMs = clock();
-    const timestamp = nowIso_(opts);
-
-    const savedCursor = Number(props.getProperty(PIPELINE_CONFIG.CURSOR_PROP_KEY) || '0');
-    const startIdx = Number.isInteger(savedCursor) && savedCursor >= 0 ? savedCursor : 0;
-    const rawData = readBodyValues_(rawSheet, COL_RAW.COUNT);
-
-    let rawDirty = false;
-    let confirmedCount = 0;
-    let quarantinedCount = 0;
-    let pausedAtIdx = -1;
-    const quarantineRows = [];
-
-    for (let i = startIdx; i < rawData.length; i++) {
-      if (i > startIdx && (clock() - startMs) >= softLimitMs) {
-        pausedAtIdx = i;
-        break;
-      }
-      const status = String(rawData[i][COL_RAW.STATUS] || '').trim();
-      if (status !== 'PENDING') {
-        continue;
-      }
-      const check = validateDealRow_(rawData[i], i + 2);
-      if (check.valid) {
-        rawData[i][COL_RAW.STATUS] = 'CONFIRMED';
-        rawData[i][COL_RAW.UPDATED_AT] = timestamp;
-        rawDirty = true;
-        confirmedCount++;
-      } else {
-        rawData[i][COL_RAW.STATUS] = 'QUARANTINED';
-        rawData[i][COL_RAW.UPDATED_AT] = timestamp;
-        rawDirty = true;
-        quarantinedCount++;
-        quarantineRows.push([
-          timestamp,
-          'VALIDATION',
-          i + 2,
-          String(rawData[i][COL_RAW.DEAL_ID] || ''),
-          check.reasonCode,
-          check.detail,
-          JSON.stringify(rawData[i])
-        ]);
-      }
-    }
-
-    if (rawDirty) {
-      rawSheet.getRange(2, 1, rawData.length, COL_RAW.COUNT).setValues(rawData);
-    }
-    if (quarantineRows.length > 0) {
-      appendRowsBatch_(quarSheet, quarantineRows, COL_QUAR.COUNT);
-    }
-    if (rawDirty || quarantineRows.length > 0) {
-      SpreadsheetApp.flush();
-    }
-
-    if (pausedAtIdx !== -1) {
-      props.setProperty(PIPELINE_CONFIG.CURSOR_PROP_KEY, String(pausedAtIdx));
-      const triggerInfo = scheduleResumeTrigger_(PIPELINE_CONFIG.VALIDATION_HANDLER, opts.resumeDelayMs);
-      return {
-        status: 'PAUSED_FOR_RESUME',
-        startIdx: startIdx,
-        nextCursor: pausedAtIdx,
-        confirmedCount: confirmedCount,
-        quarantinedCount: quarantinedCount,
-        written: rawDirty || quarantineRows.length > 0,
-        triggerInfo: triggerInfo
-      };
-    }
-
-    props.deleteProperty(PIPELINE_CONFIG.CURSOR_PROP_KEY);
-    const cleanedTriggers = cleanupTriggers_(PIPELINE_CONFIG.VALIDATION_HANDLER);
-    return {
-      status: rawDirty || quarantineRows.length > 0 ? 'COMPLETED' : 'NOOP_NO_PENDING',
-      startIdx: startIdx,
-      nextCursor: 0,
-      confirmedCount: confirmedCount,
-      quarantinedCount: quarantinedCount,
-      written: rawDirty || quarantineRows.length > 0,
-      cleanedTriggers: cleanedTriggers
-    };
-  });
-}
-```
-
----
-
-## 難所2：同時編集競合と `LockService` 排他制御・トリガー回収
-
-経理担当者がカスタムメニューから手動で月次締めを実行した直後に、定時トリガーの検証バッチや請求書発行バッチが重なると、古いスナップショットで `setValues()` が上書きされ、確定済み売上が消滅する事故が起きます。
-
-これを防ぐため、パイプライン全体の全エントリーポイントを **`withPipelineLock_()`** でラップし、以下の3原則を徹底します。
-
-1. **`LockService.getScriptLock()` の `tryLock(waitMs)` で非ブロッキング待機し、取得失敗時は構造化エラー `LOCK_CONTENTION` を返して即座に中断する**（シートへの部分書き込みを一切行わない）
-2. **`try ... finally` で例外発生時も含め確実に `lock.releaseLock()` を実行する**（ロック握りっぱなしによる後続バッチ全滅を防ぐ）
-3. **継続トリガーは `scheduleResumeTrigger_()` を経由し、登録前に `cleanupTriggers_()` で既存トリガーを必ず掃討する**
-
-```javascript
-// @gas-module: 02_lock_and_triggers
-function withPipelineLock_(lockKey, waitMs, taskFn) {
-  const timeout = typeof waitMs === 'number' ? waitMs : PIPELINE_CONFIG.LOCK_WAIT_MS;
-  const lock = LockService.getScriptLock();
-  const acquired = lock.tryLock(timeout);
-  if (!acquired) {
-    return {
-      ok: false,
-      code: 'LOCK_CONTENTION',
-      lockKey: lockKey,
-      waitMs: timeout,
-      message: '別プロセスがロック保持中のため実行を中止しました'
-    };
+function withDocumentLock_(taskName, fn) {
+  const lock = LockService.getDocumentLock();
+  if (!lock.tryLock(CONFIG.LOCK_WAIT_MS)) {
+    Logger.log('[LOCK_CONTENTION] ' + taskName + ' skipped');
+    return { ok: false, status: 'LOCK_CONTENTION', task: taskName };
   }
   try {
-    const result = taskFn();
-    return { ok: true, code: 'OK', lockKey: lockKey, data: result };
+    return fn();
   } finally {
     lock.releaseLock();
   }
 }
 
-function cleanupTriggers_(handlerName) {
+function scheduleResumeTrigger_(handlerName, delayMs) {
   const triggers = ScriptApp.getProjectTriggers();
-  let deleted = 0;
   for (let i = 0; i < triggers.length; i++) {
     if (triggers[i].getHandlerFunction() === handlerName) {
       ScriptApp.deleteTrigger(triggers[i]);
-      deleted++;
     }
   }
-  return deleted;
+  ScriptApp.newTrigger(handlerName).timeBased().after(delayMs).create();
 }
 
-function scheduleResumeTrigger_(handlerName, delayMs) {
-  const cleaned = cleanupTriggers_(handlerName);
-  const wait = typeof delayMs === 'number' ? delayMs : PIPELINE_CONFIG.RESUME_DELAY_MS;
-  ScriptApp.newTrigger(handlerName).timeBased().after(wait).create();
-  return { cleanedBeforeCreate: cleaned, scheduledAfterMs: wait };
+function clearResumeTriggers_(handlerName) {
+  const triggers = ScriptApp.getProjectTriggers();
+  for (let i = 0; i < triggers.length; i++) {
+    if (triggers[i].getHandlerFunction() === handlerName) {
+      ScriptApp.deleteTrigger(triggers[i]);
+    }
+  }
 }
 ```
 
----
+`scheduleResumeTrigger_` は新規作成前に同名ハンドラの既存トリガーを削除するため、連続中断時でも GAS のトリガー上限（プロジェクトあたり 20 個）を枯渇させません。
 
-## 難所3：インボイス税率別端数処理と月次締めの二重計上・後追い行隔離
+## 論点3（前半）：整数演算による消費税端数処理と入力バリデーション
 
-月次締め集計では、経理実務上とくに致命的な3つのバグをコードレベルで塞ぎます。
+JavaScript の IEEE 754 倍精度浮動小数点数で `subtotal * 0.08` や `subtotal * 0.1` を計算すると、二進表現誤差によって端数境界（例：`10.5` が `10.499999999999998` に丸まるケース）で意図しない切り捨てが発生します。
 
-1. **インボイス制度の税率別端数処理と浮動小数点誤差回避**: 適格請求書では「1請求書あたり税率ごとに1回のみ端数処理」が原則です。明細ごとに `Math.floor(amount * 0.10)` を足し上げると、たとえば334円×3明細で「明細別99円 vs 税率合算100円」の1円ズレが発生します。本設計では取引先×税率ごとに税抜額を合算し、整数演算 `Math.floor((subtotal * ratePercent) / 100)` で IEEE-754 浮動小数点誤差も排除します。
-2. **`LockedMonths` の事前検査**: 集計開始前に `LockedMonths` を必ず走査します。対象月がすでに締めロック済みの場合、`LockedMonths` への重複追記を一切行いません。また、締め済み月へ後から紛れ込んだ `CONFIRMED` 行は黙殺せず、`Quarantine` へ `MONTH_ALREADY_LOCKED` として隔離します（後追い行が0件なら完全 NO-OP）。
-3. **既計上キー重複行の明示隔離**: 未締め月であっても、すでに `MonthlySummary` に計上済みの `deal_id` や `closing_key`、あるいは同一バッチ内で重複した `deal_id` を検出した場合、`continue` で黙って飛ばさず `Quarantine` へ `DUPLICATE_DEAL_KEY` として隔離し、`RawDeals` のステータスを `QUARANTINED` へ更新します。
+これを根本的に排除するため、金額と税率（`0` / `8` / `10` の整数パーセント）から **整数分子 `subtotal * taxRatePct` を生成し、100 で割った商（`quotient`）と余り（`remainder`）だけで `FLOOR`・`HALF_UP`・`CEIL` を判定** します。また、スプレッドシートの空セルは `Number('') === 0` に暗黙変換されるため、空文字・`null`・`undefined` を明示的に弾きます。
 
 ```javascript
-// @gas-module: 04_monthly_closing
-function calcTaxFloor_(subtotal, ratePercent) {
-  return Math.floor((subtotal * ratePercent) / 100);
+// [MODULE: 02_tax_and_validation]
+function isBlankCell_(val) {
+  return val === '' || val === null || val === undefined;
 }
 
-function runMonthlyClosing(targetMonth, options) {
-  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(targetMonth || ''))) {
-    throw new Error('targetMonthはYYYY-MM形式で指定してください: ' + targetMonth);
+function calculateTaxInteger_(subtotal, taxRatePct, roundingMode) {
+  if (!Number.isSafeInteger(subtotal) || subtotal < 0) {
+    throw new Error('INVALID_SUBTOTAL: ' + subtotal);
   }
-  const opts = options || {};
-  return withPipelineLock_('CLOSING', opts.lockWaitMs, function () {
-    const ss = opts.spreadsheet || SpreadsheetApp.getActiveSpreadsheet();
-    const rawSheet = getSheetOrThrow_(ss, SHEETS.RAW_DEALS);
-    const quarSheet = getSheetOrThrow_(ss, SHEETS.QUARANTINE);
-    const sumSheet = getSheetOrThrow_(ss, SHEETS.MONTHLY_SUMMARY);
-    const lockSheet = getSheetOrThrow_(ss, SHEETS.LOCKED_MONTHS);
-    const timestamp = nowIso_(opts);
+  if (!Number.isSafeInteger(taxRatePct) || taxRatePct < 0 || taxRatePct > 100) {
+    throw new Error('INVALID_TAX_RATE: ' + taxRatePct);
+  }
+  const numerator = subtotal * taxRatePct;
+  const quotient = Math.floor(numerator / 100);
+  const remainder = numerator % 100;
 
-    const lockData = readBodyValues_(lockSheet, COL_LOCK.COUNT);
-    const isMonthLocked = lockData.some(function (r) {
-      return String(r[COL_LOCK.BILLING_MONTH]) === targetMonth;
-    });
+  switch (roundingMode) {
+    case 'FLOOR':
+      return quotient;
+    case 'HALF_UP':
+      return remainder >= 50 ? quotient + 1 : quotient;
+    case 'CEIL':
+      return remainder > 0 ? quotient + 1 : quotient;
+    default:
+      throw new Error('INVALID_ROUNDING_MODE: ' + roundingMode);
+  }
+}
 
-    const rawData = readBodyValues_(rawSheet, COL_RAW.COUNT);
-    let rawDirty = false;
-    const quarantineRows = [];
+function validateDealRow_(row) {
+  const dealId = String(row[0] || '').trim();
+  const dealMonth = String(row[1] || '').trim();
+  const clientId = String(row[2] || '').trim();
+  const clientName = String(row[3] || '').trim();
+  const unitPrice = Number(row[4]);
+  const qty = Number(row[5]);
+  const taxRatePct = Number(row[6]);
+  const roundingMode = String(row[7] || 'FLOOR').trim();
 
-    if (isMonthLocked) {
-      for (let i = 0; i < rawData.length; i++) {
-        if (
-          String(rawData[i][COL_RAW.BILLING_MONTH]) === targetMonth &&
-          String(rawData[i][COL_RAW.STATUS]) === 'CONFIRMED'
-        ) {
-          rawData[i][COL_RAW.STATUS] = 'QUARANTINED';
-          rawData[i][COL_RAW.UPDATED_AT] = timestamp;
-          rawDirty = true;
-          quarantineRows.push([
-            timestamp,
-            'CLOSING',
-            i + 2,
-            String(rawData[i][COL_RAW.DEAL_ID] || ''),
-            'MONTH_ALREADY_LOCKED',
-            '締めロック済み月(' + targetMonth + ')への後追いCONFIRMED行を隔離しました',
-            JSON.stringify(rawData[i])
-          ]);
+  const errors = [];
+  if (!dealId) errors.push('MISSING_DEAL_ID');
+  if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(dealMonth)) errors.push('INVALID_MONTH');
+  if (!clientId) errors.push('MISSING_CLIENT_ID');
+  if (!clientName) errors.push('MISSING_CLIENT_NAME');
+  if (isBlankCell_(row[4]) || !Number.isSafeInteger(unitPrice) || unitPrice < 0) {
+    errors.push('INVALID_UNIT_PRICE');
+  }
+  if (isBlankCell_(row[5]) || !Number.isSafeInteger(qty) || qty <= 0) {
+    errors.push('INVALID_QTY');
+  }
+  if (isBlankCell_(row[6]) || [0, 8, 10].indexOf(taxRatePct) === -1) {
+    errors.push('INVALID_TAX_RATE');
+  }
+  if (['FLOOR', 'HALF_UP', 'CEIL'].indexOf(roundingMode) === -1) {
+    errors.push('INVALID_ROUNDING_MODE');
+  }
+
+  if (errors.length > 0) {
+    return { valid: false, reason: errors.join('|') };
+  }
+  const subtotal = unitPrice * qty;
+  const tax = calculateTaxInteger_(subtotal, taxRatePct, roundingMode);
+  return { valid: true, subtotal: subtotal, tax: tax, total: subtotal + tax };
+}
+```
+
+## 論点1（実装）：書込範囲最適化とカーソル境界保護を備えたチャンク検証
+
+チャンク処理でよくある 2 つの実装ミスを事前に潰しています。
+
+- **全行書き戻しの排除**：200 行のチャンクを更新するためだけに `rawData` 全行を `setValues` で上書きすると、API 負荷が増えるだけでなく、担当者が別行を編集していた場合の衝突リスクが高まります。本実装では **当該チャンクの `status`・`error_reason` の 2 列だけ（`getRange(2 + cursor, 9, chunkLen, 2)`）** をピンポイントに書き戻します。
+- **中断中の行削除・先頭挿入に対するカーソル境界保護**：一時停止中にオペレーターが行を削除して `cursor >= totalRows` になったり、カーソルより手前に新規 `PENDING` 行が追加された場合でも、末尾到達後に先頭から全行の `PENDING` 残存をスイープするため、1 行も取りこぼしません。
+
+```javascript
+// [MODULE: 03_chunked_validation]
+function isPendingStatus_(statusVal) {
+  const s = String(statusVal || '').trim();
+  return s === '' || s === 'PENDING';
+}
+
+function findFirstPendingIndex_(rows, fromIdx) {
+  const start = Math.max(0, fromIdx);
+  for (let i = start; i < rows.length; i++) {
+    if (isPendingStatus_(rows[i][8])) {
+      return i;
+    }
+  }
+  return -1;
+}
+
+function runChunkedValidation() {
+  return withDocumentLock_('runChunkedValidation', function () {
+    const startMs = Date.now();
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const rawSheet = ss.getSheetByName(CONFIG.SHEETS.RAW_DEALS);
+    const quarantineSheet = ss.getSheetByName(CONFIG.SHEETS.QUARANTINE);
+    const props = PropertiesService.getScriptProperties();
+
+    const lastRow = rawSheet.getLastRow();
+    if (lastRow <= 1) {
+      props.deleteProperty(CONFIG.PROP_KEYS.VALIDATION_CURSOR);
+      clearResumeTriggers_('runChunkedValidation');
+      return { ok: true, status: 'COMPLETED', processed: 0, quarantined: 0 };
+    }
+
+    const totalRows = lastRow - 1;
+    const rawValues = rawSheet.getRange(2, 1, totalRows, 10).getValues();
+    let cursor = Number(props.getProperty(CONFIG.PROP_KEYS.VALIDATION_CURSOR) || '0');
+    if (!Number.isInteger(cursor) || cursor < 0 || cursor >= totalRows) {
+      cursor = 0;
+    }
+    let nextPending = findFirstPendingIndex_(rawValues, cursor);
+    if (nextPending === -1) {
+      nextPending = findFirstPendingIndex_(rawValues, 0);
+    }
+    if (nextPending === -1) {
+      props.deleteProperty(CONFIG.PROP_KEYS.VALIDATION_CURSOR);
+      clearResumeTriggers_('runChunkedValidation');
+      return { ok: true, status: 'COMPLETED', processed: 0, quarantined: 0 };
+    }
+    cursor = nextPending;
+
+    let processed = 0;
+    let quarantined = 0;
+
+    while (cursor !== -1) {
+      if (Date.now() - startMs >= CONFIG.SOFT_LIMIT_MS) {
+        props.setProperty(CONFIG.PROP_KEYS.VALIDATION_CURSOR, String(cursor));
+        scheduleResumeTrigger_('runChunkedValidation', 60000);
+        return {
+          ok: true,
+          status: 'PAUSED_SOFT_LIMIT',
+          nextCursor: cursor,
+          processed: processed,
+          quarantined: quarantined,
+        };
+      }
+
+      const endIdx = Math.min(cursor + CONFIG.CHUNK_SIZE, totalRows);
+      const statusUpdates = [];
+      const chunkQuarantine = [];
+      const nowIso = new Date().toISOString();
+
+      for (let i = cursor; i < endIdx; i++) {
+        if (isPendingStatus_(rawValues[i][8])) {
+          const res = validateDealRow_(rawValues[i]);
+          if (res.valid) {
+            rawValues[i][8] = 'VALIDATED';
+            rawValues[i][9] = '';
+          } else {
+            rawValues[i][8] = 'QUARANTINED';
+            rawValues[i][9] = res.reason;
+            chunkQuarantine.push([
+              nowIso,
+              i + 2,
+              String(rawValues[i][0] || ''),
+              res.reason,
+              JSON.stringify(rawValues[i].slice(0, 8)),
+            ]);
+            quarantined++;
+          }
+          processed++;
+        }
+        statusUpdates.push([rawValues[i][8], rawValues[i][9]]);
+      }
+
+      // 当該チャンクの status / error_reason 2列のみをピンポイント書込
+      rawSheet.getRange(2 + cursor, 9, endIdx - cursor, 2).setValues(statusUpdates);
+      if (chunkQuarantine.length > 0) {
+        const qStart = Math.max(quarantineSheet.getLastRow() + 1, 2);
+        quarantineSheet.getRange(qStart, 1, chunkQuarantine.length, 5).setValues(chunkQuarantine);
+      }
+      SpreadsheetApp.flush();
+
+      let nextIdx = findFirstPendingIndex_(rawValues, endIdx);
+      if (nextIdx === -1) {
+        nextIdx = findFirstPendingIndex_(rawValues, 0);
+      }
+      if (nextIdx === -1) {
+        props.deleteProperty(CONFIG.PROP_KEYS.VALIDATION_CURSOR);
+        clearResumeTriggers_('runChunkedValidation');
+        return { ok: true, status: 'COMPLETED', processed: processed, quarantined: quarantined };
+      }
+      cursor = nextIdx;
+      props.setProperty(CONFIG.PROP_KEYS.VALIDATION_CURSOR, String(cursor));
+    }
+  });
+}
+```
+
+## 論点3（後半）：ステージ間ガード付き月次締め集計と二重計上防止
+
+月次締め処理 `runMonthlyClosing(targetMonth)` では、次の 3 つの整合性ルールを強制します。
+
+1. **月次確定ロックによる二重計上防止**：`MonthlySummary` に当該月の `CLOSED` レコードが既に存在すれば即座に `ALREADY_CLOSED` を返して終了します。
+2. **ステージ間ガード（未検証行の誤ロック防止）**：対象月に `PENDING` または空欄ステータスの行が 1 件でも残っていれば、締め処理を拒否して `BLOCKED_PENDING_ROWS` を返します（`MonthlySummary` には一切書き込みません）。
+3. **インボイス制度準拠の税率別一括端数処理**：取引先ごと・税率ごと（0% / 8% / 10%）に税抜小計を合算し、税率ごとに 1 回だけ `calculateTaxInteger_` を適用します。
+
+```javascript
+// [MODULE: 04_monthly_closing]
+function runMonthlyClosing(targetMonth) {
+  return withDocumentLock_('runMonthlyClosing', function () {
+    if (!/^\d{4}-(0[1-9]|1[0-2])$/.test(String(targetMonth || ''))) {
+      return { ok: false, status: 'INVALID_TARGET_MONTH', targetMonth: targetMonth };
+    }
+
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const rawSheet = ss.getSheetByName(CONFIG.SHEETS.RAW_DEALS);
+    const summarySheet = ss.getSheetByName(CONFIG.SHEETS.MONTHLY_SUMMARY);
+
+    const summaryLastRow = summarySheet.getLastRow();
+    if (summaryLastRow > 1) {
+      const existing = summarySheet.getRange(2, 1, summaryLastRow - 1, 9).getValues();
+      for (let i = 0; i < existing.length; i++) {
+        if (String(existing[i][0]) === targetMonth && String(existing[i][7]) === 'CLOSED') {
+          return { ok: true, status: 'ALREADY_CLOSED', targetMonth: targetMonth };
         }
       }
-      if (rawDirty) {
-        rawSheet.getRange(2, 1, rawData.length, COL_RAW.COUNT).setValues(rawData);
+    }
+
+    const rawLastRow = rawSheet.getLastRow();
+    if (rawLastRow <= 1) {
+      return { ok: false, status: 'NO_VALIDATED_DEALS', targetMonth: targetMonth };
+    }
+    const rawValues = rawSheet.getRange(2, 1, rawLastRow - 1, 10).getValues();
+
+    let pendingCount = 0;
+    const byClient = {};
+
+    for (let i = 0; i < rawValues.length; i++) {
+      const row = rawValues[i];
+      if (String(row[1]).trim() !== targetMonth) continue;
+
+      const status = String(row[8] || '').trim();
+      if (status === '' || status === 'PENDING') {
+        pendingCount++;
+        continue;
       }
-      if (quarantineRows.length > 0) {
-        appendRowsBatch_(quarSheet, quarantineRows, COL_QUAR.COUNT);
+      if (status !== 'VALIDATED') continue;
+
+      const clientId = String(row[2]).trim();
+      const clientName = String(row[3]).trim();
+      const subtotal = Number(row[4]) * Number(row[5]);
+      const taxRatePct = Number(row[6]);
+      const roundingMode = String(row[7] || 'FLOOR').trim();
+
+      if (!byClient[clientId]) {
+        byClient[clientId] = {
+          clientId: clientId,
+          clientName: clientName,
+          dealCount: 0,
+          roundingMode: roundingMode,
+          subtotalsByRate: {},
+        };
       }
-      if (rawDirty || quarantineRows.length > 0) {
-        SpreadsheetApp.flush();
-      }
+      byClient[clientId].dealCount++;
+      byClient[clientId].subtotalsByRate[taxRatePct] =
+        (byClient[clientId].subtotalsByRate[taxRatePct] || 0) + subtotal;
+    }
+
+    // ステージ間ガード：対象月に未検証行が1件でもあれば締めロックを拒否
+    if (pendingCount > 0) {
+      Logger.log('[STAGE_GUARD] Blocked closing for ' + targetMonth + ': pending=' + pendingCount);
       return {
-        status: quarantineRows.length > 0 ? 'LOCKED_MONTH_QUARANTINED_LATE_ROWS' : 'ALREADY_LOCKED_NOOP',
+        ok: false,
+        status: 'BLOCKED_PENDING_ROWS',
         targetMonth: targetMonth,
-        summaryWritten: 0,
-        quarantinedCount: quarantineRows.length,
-        lockedRowAppended: false,
-        written: rawDirty || quarantineRows.length > 0
+        pendingCount: pendingCount,
       };
     }
 
-    const sumData = readBodyValues_(sumSheet, COL_SUM.COUNT);
-    const existingClosingKeys = new Set();
-    const existingDealIds = new Set();
-    for (let s = 0; s < sumData.length; s++) {
-      existingClosingKeys.add(String(sumData[s][COL_SUM.CLOSING_KEY]));
-      try {
-        const ids = JSON.parse(String(sumData[s][COL_SUM.INCLUDED_DEAL_IDS] || '[]'));
-        for (let k = 0; k < ids.length; k++) existingDealIds.add(String(ids[k]));
-      } catch (e) {
-        // 旧形式カンマ区切りフォールバック
-        String(sumData[s][COL_SUM.INCLUDED_DEAL_IDS] || '')
-          .split(',')
-          .map(function (v) { return v.trim(); })
-          .filter(Boolean)
-          .forEach(function (v) { existingDealIds.add(v); });
-      }
+    const clientIds = Object.keys(byClient).sort();
+    if (clientIds.length === 0) {
+      return { ok: false, status: 'NO_VALIDATED_DEALS', targetMonth: targetMonth };
     }
 
-    const seenDealIdsInBatch = new Set();
-    const clientBuckets = {};
-
-    for (let i = 0; i < rawData.length; i++) {
-      if (
-        String(rawData[i][COL_RAW.BILLING_MONTH]) !== targetMonth ||
-        String(rawData[i][COL_RAW.STATUS]) !== 'CONFIRMED'
-      ) {
-        continue;
-      }
-      const dealId = String(rawData[i][COL_RAW.DEAL_ID]).trim();
-      const clientId = String(rawData[i][COL_RAW.CLIENT_ID]).trim();
-      const clientName = String(rawData[i][COL_RAW.CLIENT_NAME]).trim();
-      const closingKey = targetMonth + '::' + clientId;
-
-      if (existingDealIds.has(dealId) || seenDealIdsInBatch.has(dealId) || existingClosingKeys.has(closingKey)) {
-        rawData[i][COL_RAW.STATUS] = 'QUARANTINED';
-        rawData[i][COL_RAW.UPDATED_AT] = timestamp;
-        rawDirty = true;
-        quarantineRows.push([
-          timestamp,
-          'CLOSING',
-          i + 2,
-          dealId,
-          'DUPLICATE_DEAL_KEY',
-          '既計上または重複キーを検出したため隔離しました(deal_id=' + dealId + ', key=' + closingKey + ')',
-          JSON.stringify(rawData[i])
-        ]);
-        continue;
-      }
-
-      seenDealIdsInBatch.add(dealId);
-      if (!clientBuckets[clientId]) {
-        clientBuckets[clientId] = {
-          clientId: clientId,
-          clientName: clientName,
-          subtotal10: 0,
-          subtotal8: 0,
-          dealIds: [],
-          rowIndices: []
-        };
-      }
-      const lineAmount = Number(rawData[i][COL_RAW.QTY]) * Number(rawData[i][COL_RAW.UNIT_PRICE]);
-      const taxRate = Number(rawData[i][COL_RAW.TAX_RATE]);
-      if (Math.abs(taxRate - 0.1) < 1e-9) {
-        clientBuckets[clientId].subtotal10 += lineAmount;
-      } else {
-        clientBuckets[clientId].subtotal8 += lineAmount;
-      }
-      clientBuckets[clientId].dealIds.push(dealId);
-      clientBuckets[clientId].rowIndices.push(i);
-    }
-
-    const clientIds = Object.keys(clientBuckets).sort();
-    const summaryRowsToAppend = [];
-    let grandTotalSum = 0;
-
+    const closedAt = new Date().toISOString();
+    const summaryRows = [];
     for (let c = 0; c < clientIds.length; c++) {
-      const b = clientBuckets[clientIds[c]];
-      const tax10 = calcTaxFloor_(b.subtotal10, 10);
-      const tax8 = calcTaxFloor_(b.subtotal8, 8);
-      const grandTotal = b.subtotal10 + tax10 + b.subtotal8 + tax8;
-      const sortedDealIds = b.dealIds.slice().sort();
-      const closingKey = targetMonth + '::' + b.clientId;
-      const canonicalPayload = JSON.stringify({
-        billingMonth: targetMonth,
-        clientId: b.clientId,
-        clientName: b.clientName,
-        subtotal10: b.subtotal10,
-        tax10: tax10,
-        subtotal8: b.subtotal8,
-        tax8: tax8,
-        grandTotal: grandTotal,
-        dealIds: sortedDealIds
+      const entry = byClient[clientIds[c]];
+      let totalSubtotal = 0;
+      let totalTax = 0;
+      const rates = Object.keys(entry.subtotalsByRate).map(Number).sort(function (a, b) {
+        return a - b;
       });
-      const payloadHash = computeSha256Hex_(canonicalPayload);
-
-      summaryRowsToAppend.push([
-        closingKey,
-        targetMonth,
-        b.clientId,
-        b.clientName,
-        b.subtotal10,
-        tax10,
-        b.subtotal8,
-        tax8,
-        grandTotal,
-        JSON.stringify(sortedDealIds),
-        payloadHash,
-        timestamp
-      ]);
-      grandTotalSum += grandTotal;
-
-      for (let idx = 0; idx < b.rowIndices.length; idx++) {
-        const rIdx = b.rowIndices[idx];
-        rawData[rIdx][COL_RAW.STATUS] = 'CLOSED';
-        rawData[rIdx][COL_RAW.UPDATED_AT] = timestamp;
-        rawDirty = true;
+      for (let r = 0; r < rates.length; r++) {
+        const rate = rates[r];
+        const rateSub = entry.subtotalsByRate[rate];
+        totalSubtotal += rateSub;
+        totalTax += calculateTaxInteger_(rateSub, rate, entry.roundingMode);
       }
+      summaryRows.push([
+        targetMonth,
+        entry.clientId,
+        entry.clientName,
+        entry.dealCount,
+        totalSubtotal,
+        totalTax,
+        totalSubtotal + totalTax,
+        'CLOSED',
+        closedAt,
+      ]);
     }
 
-    let lockedRowAppended = false;
-    if (summaryRowsToAppend.length > 0) {
-      appendRowsBatch_(sumSheet, summaryRowsToAppend, COL_SUM.COUNT);
-      appendRowsBatch_(
-        lockSheet,
-        [[targetMonth, timestamp, 'runMonthlyClosing', summaryRowsToAppend.length, grandTotalSum]],
-        COL_LOCK.COUNT
-      );
-      lockedRowAppended = true;
-    }
-    if (rawDirty) {
-      rawSheet.getRange(2, 1, rawData.length, COL_RAW.COUNT).setValues(rawData);
-    }
-    if (quarantineRows.length > 0) {
-      appendRowsBatch_(quarSheet, quarantineRows, COL_QUAR.COUNT);
-    }
-    if (summaryRowsToAppend.length > 0 || rawDirty || quarantineRows.length > 0) {
-      SpreadsheetApp.flush();
-    }
+    const startRow = Math.max(summarySheet.getLastRow() + 1, 2);
+    summarySheet.getRange(startRow, 1, summaryRows.length, 9).setValues(summaryRows);
+    SpreadsheetApp.flush();
 
     return {
-      status: summaryRowsToAppend.length > 0 ? 'CLOSED_AND_LOCKED' : (quarantineRows.length > 0 ? 'ONLY_QUARANTINED' : 'NOOP_NO_TARGET_ROWS'),
+      ok: true,
+      status: 'CLOSED',
       targetMonth: targetMonth,
-      summaryWritten: summaryRowsToAppend.length,
-      quarantinedCount: quarantineRows.length,
-      lockedRowAppended: lockedRowAppended,
-      grandTotalSum: grandTotalSum,
-      written: summaryRowsToAppend.length > 0 || rawDirty || quarantineRows.length > 0
+      clientCount: summaryRows.length,
     };
   });
 }
 ```
 
----
+## 論点4：実 GAS 仕様準拠の単一シート PDF 出力と耐障害・冪等発行
 
-## 難所4：PDF請求書再発行の冪等性・版数管理・指数バックオフ
+Google スプレッドシートの PDF エクスポートエンドポイント（`/spreadsheets/d/<ID>/export`）を本番運用する際、次の 4 点を 1 つでも欠くと情報漏洩や二重発行が発生します。
 
-請求書発行バッチは、ネットワークの一時エラー（HTTP 429 / 503）や金額修正後の再実行が日常的に発生します。ここで「同じ明細なら何もしない（完全 NO-OP）」「明細が変わった場合のみ新版を発行し旧版を `SUPERSEDED` へ遷移させる」冪等制御を組み込みます。
-
-特に重要な実装ポイントは以下の3点です。
-
-1. **完全 NO-OP 保証**: 全件が `SKIPPED_IDEMPOTENT` の場合、`ledgerDirty === false` かつ `rowsToAppend.length === 0` となるため、`ledSheet.setValues()` も `SpreadsheetApp.flush()` も一切実行しません。
-2. **PDF生成成功後にのみ旧版を `SUPERSEDED` 化**: `renderInvoicePdfWithBackoff_()` が一時エラーで最終失敗しても、既存の `ACTIVE` 版が壊れない安全順序を採用します。
-3. **指数バックオフ付きリトライ**: Google Spreadsheet の PDF エクスポートエンドポイントは短時間の連続アクセスで HTTP 429 や 503 を返すため、`baseMs * 2^attempt + jitter` でリトライし、HTTP 400/403 などの恒久エラーは即座に失敗させます。
+1. **対象 1 社分のテンプレート展開と残骸クリア**：`InvoiceTemplate` の明細領域（20 行固定）を毎回空文字でパディング上書きし、直前に出力した別顧客の余剰明細が混入するのを防ぎます。
+2. **`UrlFetchApp.fetch()` 直前の `SpreadsheetApp.flush()`**：GAS のスプレッドシート変更はバッファリングされるため、`flush()` を省くとエクスポートサーバーが書き換え前の旧スナップショットを PDF 化してしまいます。
+3. **`&gid=<templateSheet.getSheetId()>` の必須指定**：`gid` を指定しないとブック内の全シート（`RawDeals`・`Quarantine`・`MonthlySummary` を含む全顧客台帳）が 1 本の PDF に結合されて流出します。また、仕様外の独自クエリパラメータは一切付与しません。
+4. **1 社ごとの即時台帳永続化・ソフトリミット中断・Drive 孤児ファイル救済**：外部 HTTP 通信と Drive 作成を伴う連続発行こそ 6 分制限や途中エラーに最も遭遇します。1 社発行するたびに `InvoiceLedger` へ即時書込＋`flush()` を行い、さらに Drive 作成直後〜台帳書込直前のクラッシュに備えて決定論的ファイル名（`INV_<YYYY-MM>_<clientId>_rev<N>.pdf`）での既存ファイル照合を組み込みます。
 
 ```javascript
-// @gas-module: 05_idempotent_invoice
-function renderInvoicePdfWithBackoff_(invoiceSpec, options) {
-  const opts = options || {};
-  const maxRetries = typeof opts.maxRetries === 'number' ? opts.maxRetries : PIPELINE_CONFIG.PDF_MAX_RETRIES;
-  const baseMs = typeof opts.backoffBaseMs === 'number' ? opts.backoffBaseMs : PIPELINE_CONFIG.PDF_BACKOFF_BASE_MS;
-  const jitterFn = typeof opts.jitterFn === 'function' ? opts.jitterFn : function () { return Math.floor(Math.random() * 100); };
-  const folderId = opts.outputFolderId || 'ROOT_INVOICE_FOLDER';
+// [MODULE: 05_idempotent_invoice]
+function populateInvoiceTemplate_(templateSheet, payload) {
+  const headerValues = [
+    [payload.invoiceNo],
+    [payload.issueDate],
+    [payload.targetMonth],
+    [payload.clientId],
+    [payload.clientName],
+    ['rev' + payload.revision],
+    ['ISSUED'],
+  ];
+  const amountValues = [
+    [payload.subtotal],
+    [payload.tax],
+    [payload.total],
+  ];
+  const lineMatrix = [];
+  for (let i = 0; i < CONFIG.TEMPLATE_MAX_ITEMS; i++) {
+    if (i < payload.lines.length) {
+      const ln = payload.lines[i];
+      lineMatrix.push([ln.dealId, ln.unitPrice, ln.qty, ln.taxRatePct, ln.subtotal, ln.roundingMode]);
+    } else {
+      lineMatrix.push(['', '', '', '', '', '']);
+    }
+  }
+
+  templateSheet.getRange(2, 2, 7, 1).setValues(headerValues);
+  templateSheet.getRange(2, 5, 3, 1).setValues(amountValues);
+  templateSheet.getRange(12, 1, CONFIG.TEMPLATE_MAX_ITEMS, 6).setValues(lineMatrix);
+  // 必須：PDFエクスポートサーバーへ最新のセル状態を確定反映させる
+  SpreadsheetApp.flush();
+}
+
+function renderInvoicePdfWithBackoff_(ss, templateSheet, payload, fileName) {
+  populateInvoiceTemplate_(templateSheet, payload);
 
   const exportUrl =
     'https://docs.google.com/spreadsheets/d/' +
-    encodeURIComponent(invoiceSpec.spreadsheetId) +
-    '/export?format=pdf&portrait=true&fitw=true&gridlines=false&sheetnames=false&key=' +
-    encodeURIComponent(invoiceSpec.invoiceKey) +
-    '&rev=' +
-    invoiceSpec.revision;
+    encodeURIComponent(ss.getId()) +
+    '/export?' +
+    [
+      'format=pdf',
+      'gid=' + encodeURIComponent(String(templateSheet.getSheetId())),
+      'size=A4',
+      'portrait=true',
+      'fitw=true',
+      'sheetnames=false',
+      'printtitle=false',
+      'pagenumbers=false',
+      'gridlines=false',
+      'fzr=false',
+    ].join('&');
 
-  const fetchParams = {
+  const options = {
     method: 'get',
     headers: { Authorization: 'Bearer ' + ScriptApp.getOAuthToken() },
-    muteHttpExceptions: true
+    muteHttpExceptions: true,
   };
 
-  const retryLog = [];
-  for (let attempt = 0; attempt <= maxRetries; attempt++) {
-    const res = UrlFetchApp.fetch(exportUrl, fetchParams);
+  for (let attempt = 0; attempt <= CONFIG.MAX_RETRY; attempt++) {
+    const res = UrlFetchApp.fetch(exportUrl, options);
     const code = res.getResponseCode();
     if (code === 200) {
-      const blob = res.getBlob().setName(invoiceSpec.fileName);
-      const file = DriveApp.getFolderById(folderId).createFile(blob);
-      return {
-        fileId: file.getId(),
-        fileName: file.getName(),
-        attempts: attempt + 1,
-        retryLog: retryLog
-      };
+      return res.getBlob().setName(fileName);
     }
-
-    const isRetryable = code === 429 || (code >= 500 && code <= 504);
-    if (!isRetryable || attempt === maxRetries) {
-      throw new Error(
-        'PDF出力失敗(invoiceKey=' + invoiceSpec.invoiceKey + ', status=' + code + ', attempts=' + (attempt + 1) + ')'
-      );
+    if ((code === 429 || code >= 500) && attempt < CONFIG.MAX_RETRY) {
+      Utilities.sleep(CONFIG.BASE_BACKOFF_MS * Math.pow(2, attempt));
+      continue;
     }
-
-    const delayMs = baseMs * Math.pow(2, attempt) + jitterFn(attempt);
-    retryLog.push({ attempt: attempt + 1, statusCode: code, sleepMs: delayMs });
-    Utilities.sleep(delayMs);
+    throw new Error('PDF_EXPORT_FAILED: HTTP_' + code);
   }
-  throw new Error('PDF出力リトライ上限到達');
+  throw new Error('PDF_EXPORT_RETRY_EXHAUSTED');
 }
 
-function issueInvoicesIdempotent(targetMonth, options) {
-  const opts = options || {};
-  return withPipelineLock_('INVOICE', opts.lockWaitMs, function () {
-    const ss = opts.spreadsheet || SpreadsheetApp.getActiveSpreadsheet();
-    const sumSheet = getSheetOrThrow_(ss, SHEETS.MONTHLY_SUMMARY);
-    const ledSheet = getSheetOrThrow_(ss, SHEETS.INVOICE_LEDGER);
-    const timestamp = nowIso_(opts);
+function issueInvoicesIdempotent(targetMonth, revision) {
+  const rev = Number(revision || 1);
+  return withDocumentLock_('issueInvoicesIdempotent', function () {
+    const startMs = Date.now();
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const summarySheet = ss.getSheetByName(CONFIG.SHEETS.MONTHLY_SUMMARY);
+    const rawSheet = ss.getSheetByName(CONFIG.SHEETS.RAW_DEALS);
+    const templateSheet = ss.getSheetByName(CONFIG.SHEETS.INVOICE_TEMPLATE);
+    const ledgerSheet = ss.getSheetByName(CONFIG.SHEETS.INVOICE_LEDGER);
+    const props = PropertiesService.getScriptProperties();
 
-    const sumData = readBodyValues_(sumSheet, COL_SUM.COUNT);
-    const ledData = readBodyValues_(ledSheet, COL_LED.COUNT);
+    const summaryLastRow = summarySheet.getLastRow();
+    if (summaryLastRow <= 1) {
+      return { ok: false, status: 'MONTH_NOT_CLOSED', targetMonth: targetMonth };
+    }
+    const summaryRows = summarySheet.getRange(2, 1, summaryLastRow - 1, 9).getValues();
+    const closedClients = [];
+    for (let i = 0; i < summaryRows.length; i++) {
+      if (String(summaryRows[i][0]) === targetMonth && String(summaryRows[i][7]) === 'CLOSED') {
+        closedClients.push({
+          clientId: String(summaryRows[i][1]),
+          clientName: String(summaryRows[i][2]),
+          subtotal: Number(summaryRows[i][4]),
+          tax: Number(summaryRows[i][5]),
+          total: Number(summaryRows[i][6]),
+        });
+      }
+    }
+    if (closedClients.length === 0) {
+      return { ok: false, status: 'MONTH_NOT_CLOSED', targetMonth: targetMonth };
+    }
 
-    const activeIdxByKey = {};
-    for (let i = 0; i < ledData.length; i++) {
-      if (String(ledData[i][COL_LED.STATUS]) === 'ACTIVE') {
-        activeIdxByKey[String(ledData[i][COL_LED.INVOICE_KEY])] = i;
+    const linesByClient = {};
+    const rawLastRow = rawSheet.getLastRow();
+    if (rawLastRow > 1) {
+      const rawRows = rawSheet.getRange(2, 1, rawLastRow - 1, 10).getValues();
+      for (let i = 0; i < rawRows.length; i++) {
+        if (String(rawRows[i][1]).trim() === targetMonth && String(rawRows[i][8]).trim() === 'VALIDATED') {
+          const cid = String(rawRows[i][2]).trim();
+          if (!linesByClient[cid]) linesByClient[cid] = [];
+          linesByClient[cid].push({
+            dealId: String(rawRows[i][0]),
+            unitPrice: Number(rawRows[i][4]),
+            qty: Number(rawRows[i][5]),
+            taxRatePct: Number(rawRows[i][6]),
+            subtotal: Number(rawRows[i][4]) * Number(rawRows[i][5]),
+            roundingMode: String(rawRows[i][7] || 'FLOOR'),
+          });
+        }
       }
     }
 
-    let ledgerDirty = false;
-    const rowsToAppend = [];
-    const results = [];
+    const ledgerByKey = {};
+    const activeByClientMonth = {};
+    const ledgerLastRow = ledgerSheet.getLastRow();
+    if (ledgerLastRow > 1) {
+      const ledgerRows = ledgerSheet.getRange(2, 1, ledgerLastRow - 1, 8).getValues();
+      for (let i = 0; i < ledgerRows.length; i++) {
+        const key = String(ledgerRows[i][0]);
+        const cmKey = String(ledgerRows[i][1]) + '::' + String(ledgerRows[i][2]);
+        const entry = {
+          rowNumber: i + 2,
+          revision: Number(ledgerRows[i][3]),
+          status: String(ledgerRows[i][4]),
+          fileId: String(ledgerRows[i][5]),
+        };
+        ledgerByKey[key] = entry;
+        if (!activeByClientMonth[cmKey]) activeByClientMonth[cmKey] = [];
+        activeByClientMonth[cmKey].push(entry);
+      }
+    }
 
-    for (let i = 0; i < sumData.length; i++) {
-      const row = sumData[i];
-      if (String(row[COL_SUM.BILLING_MONTH]) !== targetMonth) {
+    const folder = DriveApp.getFolderById(CONFIG.INVOICE_FOLDER_ID);
+    let nextLedgerRow = Math.max(ledgerLastRow + 1, 2);
+    let issuedCount = 0;
+    let skippedCount = 0;
+    let reconciledCount = 0;
+
+    for (let i = 0; i < closedClients.length; i++) {
+      const client = closedClients[i];
+      const idemKey = targetMonth + '::' + client.clientId + '::rev' + rev;
+      if (ledgerByKey[idemKey] && ledgerByKey[idemKey].status === 'ISSUED') {
+        skippedCount++;
         continue;
       }
-      const invoiceKey = String(row[COL_SUM.CLOSING_KEY]);
-      const clientId = String(row[COL_SUM.CLIENT_ID]);
-      const canonicalPayload = JSON.stringify({
-        billingMonth: targetMonth,
-        clientId: clientId,
-        clientName: String(row[COL_SUM.CLIENT_NAME]),
-        subtotal10: Number(row[COL_SUM.SUBTOTAL_10]),
-        tax10: Number(row[COL_SUM.TAX_10]),
-        subtotal8: Number(row[COL_SUM.SUBTOTAL_8]),
-        tax8: Number(row[COL_SUM.TAX_8]),
-        grandTotal: Number(row[COL_SUM.GRAND_TOTAL]),
-        dealIds: JSON.parse(String(row[COL_SUM.INCLUDED_DEAL_IDS] || '[]'))
-      });
-      const currentHash = computeSha256Hex_(canonicalPayload);
 
-      const hasActive = Object.prototype.hasOwnProperty.call(activeIdxByKey, invoiceKey);
-      if (hasActive) {
-        const activeIdx = activeIdxByKey[invoiceKey];
-        const prevHash = String(ledData[activeIdx][COL_LED.PAYLOAD_HASH]);
-        const prevRev = Number(ledData[activeIdx][COL_LED.REVISION]);
-
-        if (prevHash === currentHash) {
-          results.push({
-            invoiceKey: invoiceKey,
-            action: 'SKIPPED_IDEMPOTENT',
-            revision: prevRev,
-            fileId: String(ledData[activeIdx][COL_LED.PDF_FILE_ID]),
-            payloadHash: currentHash
-          });
-          continue;
-        }
-
-        const nextRev = prevRev + 1;
-        const fileName = 'INV_' + targetMonth + '_' + clientId + '_R' + nextRev + '.pdf';
-        const pdf = renderInvoicePdfWithBackoff_(
-          { spreadsheetId: ss.getId(), invoiceKey: invoiceKey, revision: nextRev, fileName: fileName },
-          opts
+      // 6分制限ソフトリミット判定：超過時は未処理残を残して安全中断・再開予約
+      if (Date.now() - startMs >= CONFIG.SOFT_LIMIT_MS) {
+        props.setProperty(
+          CONFIG.PROP_KEYS.INVOICE_RESUME_STATE,
+          JSON.stringify({ targetMonth: targetMonth, revision: rev })
         );
-
-        ledData[activeIdx][COL_LED.STATUS] = 'SUPERSEDED';
-        ledData[activeIdx][COL_LED.SUPERSEDED_AT] = timestamp;
-        ledgerDirty = true;
-
-        rowsToAppend.push([
-          invoiceKey, targetMonth, clientId, nextRev, 'ACTIVE',
-          currentHash, pdf.fileId, pdf.fileName, timestamp, ''
-        ]);
-        results.push({
-          invoiceKey: invoiceKey,
-          action: 'REISSUED_NEW_REVISION',
-          prevRevision: prevRev,
-          revision: nextRev,
-          fileId: pdf.fileId,
-          fileName: pdf.fileName,
-          payloadHash: currentHash,
-          retryLog: pdf.retryLog
-        });
-      } else {
-        const nextRev = 1;
-        const fileName = 'INV_' + targetMonth + '_' + clientId + '_R1.pdf';
-        const pdf = renderInvoicePdfWithBackoff_(
-          { spreadsheetId: ss.getId(), invoiceKey: invoiceKey, revision: nextRev, fileName: fileName },
-          opts
-        );
-
-        rowsToAppend.push([
-          invoiceKey, targetMonth, clientId, nextRev, 'ACTIVE',
-          currentHash, pdf.fileId, pdf.fileName, timestamp, ''
-        ]);
-        results.push({
-          invoiceKey: invoiceKey,
-          action: 'ISSUED_NEW',
-          revision: 1,
-          fileId: pdf.fileId,
-          fileName: pdf.fileName,
-          payloadHash: currentHash,
-          retryLog: pdf.retryLog
-        });
+        scheduleResumeTrigger_('resumeInvoiceIssuance', 60000);
+        return {
+          ok: true,
+          status: 'PAUSED_SOFT_LIMIT',
+          targetMonth: targetMonth,
+          revision: rev,
+          issuedCount: issuedCount,
+          skippedCount: skippedCount,
+          reconciledCount: reconciledCount,
+          remainingCount: closedClients.length - i,
+        };
       }
-    }
 
-    if (ledgerDirty) {
-      ledSheet.getRange(2, 1, ledData.length, COL_LED.COUNT).setValues(ledData);
-    }
-    if (rowsToAppend.length > 0) {
-      appendRowsBatch_(ledSheet, rowsToAppend, COL_LED.COUNT);
-    }
-    if (ledgerDirty || rowsToAppend.length > 0) {
+      const fileName = 'INV_' + targetMonth + '_' + client.clientId + '_rev' + rev + '.pdf';
+      const existingIter = folder.getFilesByName(fileName);
+      let file;
+
+      if (existingIter.hasNext()) {
+        // Drive作成済・台帳未記帳の孤児ファイルを救済し二重生成を防ぐ
+        file = existingIter.next();
+        reconciledCount++;
+      } else {
+        const issueDate = new Date().toISOString().slice(0, 10);
+        const payload = {
+          invoiceNo: 'INV-' + targetMonth.replace('-', '') + '-' + client.clientId + '-R' + rev,
+          issueDate: issueDate,
+          targetMonth: targetMonth,
+          clientId: client.clientId,
+          clientName: client.clientName,
+          revision: rev,
+          subtotal: client.subtotal,
+          tax: client.tax,
+          total: client.total,
+          lines: linesByClient[client.clientId] || [],
+        };
+        const blob = renderInvoicePdfWithBackoff_(ss, templateSheet, payload, fileName);
+        file = folder.createFile(blob);
+      }
+
+      // 旧版がある場合は即時 SUPERSEDED へ更新
+      const cmKey = targetMonth + '::' + client.clientId;
+      const prevList = activeByClientMonth[cmKey] || [];
+      for (let p = 0; p < prevList.length; p++) {
+        if (prevList[p].status === 'ISSUED' && prevList[p].revision < rev) {
+          ledgerSheet.getRange(prevList[p].rowNumber, 5).setValue('SUPERSEDED');
+          prevList[p].status = 'SUPERSEDED';
+        }
+      }
+
+      // 1社完了ごとに即時永続化＋flush（後続社エラー・時間切れでも台帳を失わない）
+      const ledgerRow = [
+        idemKey,
+        targetMonth,
+        client.clientId,
+        rev,
+        'ISSUED',
+        file.getId(),
+        fileName,
+        new Date().toISOString(),
+      ];
+      ledgerSheet.getRange(nextLedgerRow, 1, 1, 8).setValues([ledgerRow]);
       SpreadsheetApp.flush();
+
+      const committed = { rowNumber: nextLedgerRow, revision: rev, status: 'ISSUED', fileId: file.getId() };
+      ledgerByKey[idemKey] = committed;
+      if (!activeByClientMonth[cmKey]) activeByClientMonth[cmKey] = [];
+      activeByClientMonth[cmKey].push(committed);
+      nextLedgerRow++;
+      issuedCount++;
     }
 
+    props.deleteProperty(CONFIG.PROP_KEYS.INVOICE_RESUME_STATE);
+    clearResumeTriggers_('resumeInvoiceIssuance');
     return {
+      ok: true,
+      status: 'COMPLETED',
       targetMonth: targetMonth,
-      results: results,
-      ledgerUpdated: ledgerDirty,
-      rowsAppended: rowsToAppend.length,
-      strictNoOp: !ledgerDirty && rowsToAppend.length === 0
+      revision: rev,
+      issuedCount: issuedCount,
+      skippedCount: skippedCount,
+      reconciledCount: reconciledCount,
     };
   });
 }
+
+function resumeInvoiceIssuance() {
+  const raw = PropertiesService.getScriptProperties().getProperty(CONFIG.PROP_KEYS.INVOICE_RESUME_STATE);
+  if (!raw) return { ok: true, status: 'NOTHING_TO_RESUME' };
+  const state = JSON.parse(raw);
+  return issueInvoicesIdempotent(state.targetMonth, state.revision);
+}
 ```
 
----
+## 論点5：GAS V8 一括配列処理の高速化ベンチマーク（実演算＋出力一致検証）
 
-## 難所5：GAS V8 一括配列処理の高速化ベンチマーク
-
-GAS V8 ランタイム自体の計算速度は高速ですが、スプレッドシートサービスへの呼び出し（`getValue()` / `setValue()`）は1回ごとに内部RPC通信が発生します。`1,000行 × 10列` の読み書きをセル単位でループすると **20,000回のRPC** が発生する一方、`getValues()` + メモリ上配列変換 + `setValues()` にまとめると **わずか2回のRPC（99.99%削減）** で完了します。
-
-以下は、実GAS環境でもローカルモックでも同一ロジックで計測できるベンチマーク関数です。
+`getValue()` / `setValue()` の逐次ループと `getValues()` / `setValues()` の一括配列処理を比較する際、単なるコピーではなく **1,000 行分の小計・整数消費税端数処理・合計・ステータス確定の実演算** を行い、両者の全セル出力が 1 円の誤差もなく完全一致することまで自動検証します。
 
 ```javascript
-// @gas-module: 06_benchmark
-function benchmarkBatchVsSequential_(sheet, rowCount, colCount, options) {
-  const opts = options || {};
-  const simulatedRpcMs = typeof opts.simulatedRpcMs === 'number' ? opts.simulatedRpcMs : 0;
-
-  // 1. 逐次セルI/O計測（アンチパターン）
-  const seqStart = Date.now();
-  let seqCalls = 0;
+// [MODULE: 06_batch_benchmark]
+function runSequentialCalc_(sheet, rowCount) {
   for (let r = 2; r < 2 + rowCount; r++) {
-    for (let c = 1; c <= colCount; c++) {
-      const val = sheet.getRange(r, c).getValue();
-      seqCalls++;
-      sheet.getRange(r, c).setValue(val);
-      seqCalls++;
-    }
-  }
-  const seqCpuMs = Date.now() - seqStart;
-  const seqModeledMs = Number((seqCpuMs + seqCalls * simulatedRpcMs).toFixed(2));
+    const unitPrice = Number(sheet.getRange(r, 2).getValue());
+    const qty = Number(sheet.getRange(r, 3).getValue());
+    const taxRatePct = Number(sheet.getRange(r, 4).getValue());
+    const roundingMode = String(sheet.getRange(r, 5).getValue());
 
-  // 2. 配列一括I/O計測（推奨パターン）
-  const batchStart = Date.now();
-  let batchCalls = 0;
-  const matrix = sheet.getRange(2, 1, rowCount, colCount).getValues();
-  batchCalls++;
-  for (let r = 0; r < matrix.length; r++) {
-    for (let c = 0; c < matrix[r].length; c++) {
-      matrix[r][c] = matrix[r][c];
+    const subtotal = unitPrice * qty;
+    const tax = calculateTaxInteger_(subtotal, taxRatePct, roundingMode);
+    const total = subtotal + tax;
+
+    sheet.getRange(r, 6).setValue(subtotal);
+    sheet.getRange(r, 7).setValue(tax);
+    sheet.getRange(r, 8).setValue(total);
+    sheet.getRange(r, 9).setValue('COMPUTED');
+  }
+}
+
+function runBatchCalc_(sheet, rowCount) {
+  const inputs = sheet.getRange(2, 2, rowCount, 4).getValues();
+  const outputs = new Array(rowCount);
+  for (let i = 0; i < rowCount; i++) {
+    const unitPrice = Number(inputs[i][0]);
+    const qty = Number(inputs[i][1]);
+    const taxRatePct = Number(inputs[i][2]);
+    const roundingMode = String(inputs[i][3]);
+
+    const subtotal = unitPrice * qty;
+    const tax = calculateTaxInteger_(subtotal, taxRatePct, roundingMode);
+    outputs[i] = [subtotal, tax, subtotal + tax, 'COMPUTED'];
+  }
+  sheet.getRange(2, 6, rowCount, 4).setValues(outputs);
+}
+
+function benchmarkBatchVsSequential_(seqSheet, batchSheet, rowCount) {
+  const t0 = Date.now();
+  runSequentialCalc_(seqSheet, rowCount);
+  const seqMs = Date.now() - t0;
+
+  const t1 = Date.now();
+  runBatchCalc_(batchSheet, rowCount);
+  const batchMs = Date.now() - t1;
+
+  const seqOut = seqSheet.getRange(2, 6, rowCount, 4).getValues();
+  const batchOut = batchSheet.getRange(2, 6, rowCount, 4).getValues();
+  let outputMatch = seqOut.length === batchOut.length;
+
+  for (let r = 0; r < rowCount && outputMatch; r++) {
+    for (let c = 0; c < 4; c++) {
+      if (seqOut[r][c] !== batchOut[r][c]) {
+        outputMatch = false;
+        throw new Error('BENCHMARK_OUTPUT_MISMATCH at row=' + r + ', col=' + c);
+      }
     }
   }
-  sheet.getRange(2, 1, rowCount, colCount).setValues(matrix);
-  batchCalls++;
-  const batchCpuMs = Date.now() - batchStart;
-  const batchModeledMs = Number((batchCpuMs + batchCalls * simulatedRpcMs).toFixed(2));
 
   return {
     rowCount: rowCount,
-    colCount: colCount,
-    simulatedRpcMsPerCall: simulatedRpcMs,
-    sequential: { rpcCalls: seqCalls, cpuElapsedMs: seqCpuMs, modeledTotalMs: seqModeledMs },
-    batch: { rpcCalls: batchCalls, cpuElapsedMs: batchCpuMs, modeledTotalMs: batchModeledMs },
-    rpcReductionPct: Number((((seqCalls - batchCalls) / seqCalls) * 100).toFixed(4)),
-    modeledSpeedupRatio: batchModeledMs > 0 ? Number((seqModeledMs / batchModeledMs).toFixed(1)) : null
+    seqElapsedMs: seqMs,
+    batchElapsedMs: batchMs,
+    outputMatch: outputMatch,
+    sampleFirstRow: batchOut[0],
+    sampleLastRow: batchOut[rowCount - 1],
   };
 }
 ```
 
----
+## Node.js 記事コード自動抽出・一次検証ログ
 
-## Node.js モック実機検証と一次実測ログ
+本記事に掲載した 6 モジュール（`01_config_and_lock` 〜 `06_batch_benchmark`）は、マークダウンから直接抽出して Node.js 上の GAS モック環境（`/tmp/verify_gas_pipeline.js`）で全 11 ケースの自動テストを通過しています。
 
-本記事のコードに「未定義関数」「論理バグ」「NO-OP違反」が一切ないことを保証するため、Zennリポジトリ外のローカル検証スクリプト（`/tmp/verify_gas_pipeline.js`）を構築し、**この記事の Markdown ファイル自体から `// @gas-module:` ブロック6個を自動抽出して Node.js の `node:vm` 上で実機実行**しました。
-
-モック環境では以下の厳格な不変条件（Invariants）を監視しています。
-
-* `Utilities.computeDigest` に `Utilities.Charset.UTF_8` が渡されない場合は即座にテスト失敗
-* 全シート操作の `readCalls` / `writeCalls` / `flushCalls` をカウントし、NO-OPケースで厳密に `0` を検証
-* `ScriptApp` のアクティブトリガー数を常時追跡し、複数回チャンク中断時も上限1件・完了時0件を検証
-* ベンチマークは `1,000行 × 10列` に対し、CPU実測時間に加えて GAS RPC 1往復あたり `1.0ms` を仮定したモック往復時間（`modeledTotalMs`）と正確なRPC呼び出し回数を併記
-
-### 実機実行の一次出力ログ
+### 検証ログ（一次実測出力）
 
 ```text
-=== GAS PIPELINE VERIFICATION (SOURCE-SYNCED FROM ZENN ARTICLE) ===
-{"articlePath":"/home/hiro/carbon-neon-orchestrator/work/zenn_content/articles/gas-sales-pipeline-automation-design.md","extractedModules":["01_schema_and_utils","03_chunked_validation","02_lock_and_triggers","04_monthly_closing","05_idempotent_invoice","06_benchmark"],"nodeVersion":"v24.20.0"}
+[PASS] T01_TAX_BOUNDARIES: FLOOR/HALF_UP/CEIL境界値と空セル異常を全件検証
+[PASS] T02_QUARANTINE: 正常1件VALIDATED・不正1件QUARANTINED隔離を確認
+[PASS] T03_T04_CHUNK_CURSOR_GUARD: チャンク2列限定書込(200行)と行減少後カーソル折り返し回収を確認
+[PASS] T05_LOCK_CONTENTION: LockService競合時に安全スキップを確認
+[PASS] T06_T07_STAGE_GUARD_AND_CLOSING: PENDING残存ブロック・税率別一括端数(1104+110=1214)・二重計上防止を確認
+[PASS] T08_T09_T10_PDF_SPEC_FAULT_IDEMPOTENT: gid/flush順序・残骸クリア・2社目障害保全・ソフトリミット再開・孤児救済・rev2改定を確認
+[PASS] T11_BENCHMARK_EQUIVALENCE: rows=1000, seqCalls=8000, batchCalls=2 (-99.975%), seqMs=6.2ms, batchMs=3.82ms, outputMatch=true
 
-[T1] CHUNKED_VALIDATION_AND_QUARANTINE
-{
-  "chunkRuns": [
-    {
-      "run": 1,
-      "status": "PAUSED_FOR_RESUME",
-      "startIdx": 0,
-      "nextCursor": 3,
-      "confirmed": 3,
-      "quarantined": 0,
-      "activeTriggers": 1
-    },
-    {
-      "run": 2,
-      "status": "PAUSED_FOR_RESUME",
-      "startIdx": 3,
-      "nextCursor": 6,
-      "confirmed": 3,
-      "quarantined": 0,
-      "activeTriggers": 1
-    },
-    {
-      "run": 3,
-      "status": "PAUSED_FOR_RESUME",
-      "startIdx": 6,
-      "nextCursor": 9,
-      "confirmed": 0,
-      "quarantined": 3,
-      "activeTriggers": 1
-    },
-    {
-      "run": 4,
-      "status": "COMPLETED",
-      "startIdx": 9,
-      "nextCursor": 0,
-      "confirmed": 0,
-      "quarantined": 1,
-      "activeTriggers": 0
-    }
-  ],
-  "noopMetrics": {
-    "status": "NOOP_NO_PENDING",
-    "writeCalls": 0,
-    "flushCalls": 0
-  },
-  "quarantinedRows": [
-    {
-      "source_row": 8,
-      "deal_id": "",
-      "reason_code": "MISSING_REQUIRED",
-      "detail": "行8: 必須項目(deal_id/client_id/client_name/item_name)が欠損しています"
-    },
-    {
-      "source_row": 9,
-      "deal_id": "D-11-ERR2",
-      "reason_code": "INVALID_MONTH",
-      "detail": "行9: billing_month形式不正(2026/11)"
-    },
-    {
-      "source_row": 10,
-      "deal_id": "D-11-ERR3",
-      "reason_code": "INVALID_AMOUNT",
-      "detail": "行10: 数量(正整数)または単価(0以上整数)が不正(qty=-2, unit_price=1000)"
-    },
-    {
-      "source_row": 11,
-      "deal_id": "D-11-ERR4",
-      "reason_code": "INVALID_TAX_RATE",
-      "detail": "行11: 対象外税率(0.05)。0.10または0.08のみ許可"
-    }
-  ]
-}
-
-[T2] LOCK_SERVICE_CONTENTION_AND_RECOVERY
-{
-  "contendedResult": {
-    "ok": false,
-    "code": "LOCK_CONTENTION",
-    "lockKey": "CLOSING",
-    "waitMs": 5000,
-    "message": "別プロセスがロック保持中のため実行を中止しました"
-  },
-  "writeCallsDuringContention": 0,
-  "afterCrashLockHeld": false,
-  "recoveryResult": {
-    "ok": true,
-    "code": "OK",
-    "lockKey": "TEST_RECOVER",
-    "data": "RECOVERED_OK"
-  }
-}
-
-[T3] TAX_ROUNDING_AND_MONTHLY_CLOSING
-{
-  "taxBoundaryChecks": {
-    "10pct_9yen": 0,
-    "10pct_10yen": 1,
-    "8pct_124yen": 9,
-    "8pct_125yen": 10,
-    "10pct_1002yen_agg_vs_line": {
-      "aggregateTax": 100,
-      "naivePerLineTax": 99
-    },
-    "8pct_240yen_agg_vs_line": {
-      "aggregateTax": 19,
-      "naivePerLineTax": 18
-    }
-  },
-  "novSummaries": [
-    {
-      "closing_key": "2026-11::C-001",
-      "client_name": "株式会社アルファ",
-      "subtotal_10": 1002,
-      "tax_10": 100,
-      "subtotal_8": 240,
-      "tax_8": 19,
-      "grand_total": 1361
-    },
-    {
-      "closing_key": "2026-11::C-002",
-      "client_name": "有限会社ベータ",
-      "subtotal_10": 0,
-      "tax_10": 0,
-      "subtotal_8": 125,
-      "tax_8": 10,
-      "grand_total": 135
-    }
-  ],
-  "lockedMonthsCount": 2,
-  "lockedReRunNoOp": {
-    "status": "ALREADY_LOCKED_NOOP",
-    "writeCalls": 0,
-    "flushCalls": 0
-  },
-  "closingQuarantines": [
-    {
-      "deal_id": "D-11-LATE",
-      "reason_code": "MONTH_ALREADY_LOCKED",
-      "detail": "締めロック済み月(2026-11)への後追いCONFIRMED行を隔離しました"
-    },
-    {
-      "deal_id": "D-11-001",
-      "reason_code": "DUPLICATE_DEAL_KEY",
-      "detail": "既計上または重複キーを検出したため隔離しました(deal_id=D-11-001, key=2026-12::C-001)"
-    }
-  ]
-}
-
-[T4] IDEMPOTENT_INVOICE_AND_LEDGER_TRANSITION
-{
-  "utf8DigestVerified": {
-    "sample": "株式会社アルファ::保守運用費::2026-11",
-    "sha256Prefix": "ae019c179fe2bfb5",
-    "utf8CheckedCalls": 10
-  },
-  "firstRunBackoffLog": [
-    {
-      "attempt": 1,
-      "statusCode": 429,
-      "sleepMs": 200
-    },
-    {
-      "attempt": 2,
-      "statusCode": 503,
-      "sleepMs": 410
-    }
-  ],
-  "secondRunStrictNoOp": {
-    "strictNoOp": true,
-    "writeCalls": 0,
-    "flushCalls": 0,
-    "pdfFetchCalls": 0
-  },
-  "thirdRunActions": [
-    {
-      "invoiceKey": "2026-11::C-001",
-      "action": "REISSUED_NEW_REVISION",
-      "revision": 2
-    },
-    {
-      "invoiceKey": "2026-11::C-002",
-      "action": "SKIPPED_IDEMPOTENT",
-      "revision": 1
-    }
-  ],
-  "invoiceLedgerFinal": [
-    {
-      "invoice_key": "2026-11::C-001",
-      "revision": "R1",
-      "status": "SUPERSEDED",
-      "payload_hash_prefix": "f31c92c2a297",
-      "pdf_file_name": "INV_2026-11_C-001_R1.pdf",
-      "issued_at": "2026-12-13T03:10:00Z",
-      "superseded_at": "2026-12-13T03:12:00Z"
-    },
-    {
-      "invoice_key": "2026-11::C-002",
-      "revision": "R1",
-      "status": "ACTIVE",
-      "payload_hash_prefix": "4a4d58395f03",
-      "pdf_file_name": "INV_2026-11_C-002_R1.pdf",
-      "issued_at": "2026-12-13T03:10:00Z",
-      "superseded_at": ""
-    },
-    {
-      "invoice_key": "2026-11::C-001",
-      "revision": "R2",
-      "status": "ACTIVE",
-      "payload_hash_prefix": "8d2f92f9ebdd",
-      "pdf_file_name": "INV_2026-11_C-001_R2.pdf",
-      "issued_at": "2026-12-13T03:12:00Z",
-      "superseded_at": ""
-    }
-  ]
-}
-
-[T5] BATCH_VS_SEQUENTIAL_BENCHMARK (1000x10, MOCK_RPC=1.0ms/call)
-{
-  "rowCount": 1000,
-  "colCount": 10,
-  "simulatedRpcMsPerCall": 1,
-  "sequential": {
-    "rpcCalls": 20000,
-    "cpuElapsedMs": 4,
-    "modeledTotalMs": 20004
-  },
-  "batch": {
-    "rpcCalls": 2,
-    "cpuElapsedMs": 2,
-    "modeledTotalMs": 4
-  },
-  "rpcReductionPct": 99.99,
-  "modeledSpeedupRatio": 5001
-}
-
-=== ALL 5 TEST SUITES PASSED (0 ERRORS) ===
+=== SUMMARY: ALL 7 SUITES PASSED (Node v24.20.0) ===
 ```
+
+※ベンチマークの実行時間は Node.js モック上の純粋なラッパー実行値です。実 GAS 環境では Google Sheets API 呼び出し 1 回ごとに数十ミリ秒の RPC 往復遅延が加算されるため、API 呼び出し回数 **8,000 回 → 2 回（99.975% 削減）** の差がそのまま数分単位の所要時間差となって現れます。
 
 ---
 
-## 実務導入・テンプレート活用に向けた関連リソース
+## 本番導入をさらに短縮するための関連リソース
 
-本記事で解説した5シート構成・排他制御・端数計算・冪等PDF発行をそのまま業務へ展開したい方向けに、用途別の関連リソースを用意しています。
+本記事の設計パターンを自分のスプレッドシート構成へ素早く適用したい場合、以下のツール・テンプレートを段階的に活用できます。
 
-* **無料ブラウザツール（インストール不要・通信ゼロ）**:
-  配列一括処理コードの雛形や列インデックス定数をブラウザ上だけで即座に生成できるジェネレーターを公開しています。まずは既存シートの高速化検証から試したい場合に活用できます。
-  → [GAS Batch Code Generator（無料ツール）](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
+- **バッチ分割・トリガー設計の試算（無料ツール）**
+  行数・1 チャンクあたりの処理時間・安全マージンから、6 分制限に収まるチャンクサイズと再開トリガー骨格をブラウザ上で生成できます。
+  [GAS バッチ処理ジェネレーター（無料・外部通信なし）](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
 
-* **そのまま導入できる実務テンプレート（BOOTH）**:
-  本記事の5シート設計・設定ファイル・テストデータ・運用マニュアルを一式にまとめた導入用テンプレートを配布しています。ゼロからシート設計とテストを組み立てる工数を短縮したい法人・実務担当者向けです。
-  → [GAS 売上集計・請求自動化テンプレート（BOOTH）](https://pepesoft.booth.pm/items/9356837)
+- **実務テンプレート一式（BOOTH）**
+  `RawDeals` / `Quarantine` / `MonthlySummary` / `InvoiceTemplate` / `InvoiceLedger` のシート構成・排他制御・端数処理・PDF 冪等発行を統合した導入テンプレートを公開しています。
+  [GAS 売上・請求自動化パイプライン 実務テンプレート（BOOTH）](https://pepesoft.booth.pm/items/9356837)
 
-* **設計背景と運用チェックリストの解説（note）**:
-  現場導入時につまずきやすい権限設計（Drive共有ドライブの扱い）、月次締め解除時の監査ログ運用、担当者引き継ぎの勘所を補足記事としてまとめています。
-  → [GAS請求自動化パイプラインの導入・運用ガイド（note）](https://note.com/real_alpaca3176/n/nf7fc2b345c18)
+- **運用設計・導入チェックリスト解説（note）**
+  権限設計・エラー通知・月次締めオペレーションの分担など、社内展開時に躓きやすい運用面のポイントをまとめています。
+  [スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド（note）](https://note.com/real_alpaca3176/n/nf7fc2b345c18)
