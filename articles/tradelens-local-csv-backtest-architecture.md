@@ -1,897 +1,1226 @@
 ---
-title: "SBI・楽天CSVのCP932正規化とBigInt整数円会計エンジン設計"
+title: "証券CSVをローカル完結で検証する整数円バックテスト設計（SBI・楽天対応）"
 emoji: "📊"
 type: "tech"
-topics: ["javascript", "csv", "fintech", "nodejs", "accounting"]
+topics: ["javascript", "nodejs", "csv", "backtest", "fintech"]
 published: true
 ---
 
-## はじめに：証券CSV集計がExcelで破綻する4つの構造的原因
+> **【重要・コンプライアンス免責事項】**
+> 本記事は、過去の証券約定履歴CSVをローカル環境で集計・検算するためのソフトウェア設計およびデータ処理技術の解説です。金融商品取引法上の投資助言・特定銘柄の売買推奨・将来の利益保証を目的とするものではありません。また、税理士法上の税務代理・個別具体的な税務判断を行うものではありません。確定申告・法人決算における最終的な損益計算および税務処理は、各証券会社が発行する「特定口座年間取引報告書」等の公式帳票と、税理士または所轄税務署の確認に基づいて実施してください。
 
-SBI証券や楽天証券からダウンロードした約定履歴CSVをExcelや素朴なJavaScriptで集計すると、確定申告の年間取引報告書や証券会社の実現損益画面と数円〜数万円単位でズレが生じます。実務で頻発する破綻原因は次の4点に集約されます。
+## はじめに：なぜ証券CSVのExcel集計は「1円単位」で壊れるのか
 
-1. **文字コードと前置メタ行の混在**: Shift_JIS（厳密にはWindows拡張のCP932）とUTF-8 BOM付きCSVが証券会社・商品種別ごとに混在し、先頭数行に「抽出条件」「口座種別」などのメタ行が入るため、1行目をヘッダとみなす素朴なパーサが即死します。
-2. **日付降順CSVによる同日内順序逆転**: 証券会社の約定履歴CSVはデフォルトで**最新約定日が先頭（日付降順）**です。日付だけ昇順ソートすると、同一日内の複数新規建（例：09:00 @1,000円、14:00 @1,200円）や同日信用日計り（新規買→返済売→新規買）の順序が逆転し、建玉消化順と損益が完全に破綻します。
-3. **IEEE 754浮動小数点誤差と外貨為替レートの片側換算バグ**: JavaScriptの `Number` 型（倍精度浮動小数点）で米国株の端株単価や為替レートを乗除すると丸め誤差が蓄積します。また、外貨建信用取引で「建日の為替レート」を無視して返済日レートだけを差額に掛けると、為替変動分の円建て損益が丸ごと欠落します。
-4. **信用返済における建玉指定の無視**: 信用返済行には「建約定日」「建単価」が記録されるケースがありますが、これを無視して一律FIFO（先入先出）で消化すると、指定建玉返済の損益と一致しません。
+SBI証券・楽天証券の約定履歴CSVを手元のExcelや簡易Pythonスクリプトで突合した経験がある投資家・個人開発者・マイクロ法人経理担当者なら、以下の破綻パターンに一度は遭遇しています。
 
-本記事では、これら4つの課題をすべて解決し、**外部通信ゼロ（`fetch` / `XMLHttpRequest` / 外部CDN一切不使用）の単一HTMLファイル**として手元のブラウザだけで完結実行できるローカルCSV会計・検証コアエンジンの設計と完全実装を公開します。
+1. **文字コードと前置メタ行の罠**：CP932（Shift_JIS拡張）とUTF-8 BOMが混在し、先頭1〜10行に「抽出期間」などのメタ情報が入るため、単純な `split(',')` や UTF-8 固定読込が即座に文字化け・列ズレを起こす。
+2. **ヘッダ部分一致の列誤認**：信用取引CSVには「建約定日」「建単価」と「約定日」「約定単価」が同居する。素朴な `header.includes('単価')` は列順次第で `price` を `建単価` に誤バインドし、損益を破壊する。
+3. **楽天証券の2列分離と諸経費二重計上**：楽天証券の国内株CSVは「取引区分（現物／信用新規／信用返済）」と「売買区分（買付／売付）」の2列に分かれており、さらに「手数料」「消費税」「金利」「貸株料」「手数料(税込)」が混在するため、単一列前提のパーサでは全行脱落または手数料の二重控除が発生する。
+4. **浮動小数点誤差と法定端数処理の不一致**：JavaScript の `Number`（IEEE 754 倍精度浮動小数点）や Excel の丸め誤差に加え、日本の特定口座（所得税法施行令第118条：総平均法に準ずる方法）は**1株あたり平均取得単価の円未満切上げ**を採用するため、単純な比例按分では特定口座年間取引報告書と1円〜数百円のズレが生じる。
+5. **降順CSV・信用複数ロット返済・米国株為替基準日ズレ**：降順出力されたCSVをそのまま読むと売却が買付より先に来て残高不足になり、米国株の外貨決済では「約定日の参考為替レート」と税務原則である「受渡日のTTS/TTB」がズレる。
+
+本記事では、**外部通信ゼロ（`fetch` / `XMLHttpRequest` / 外部CDN完全不使用）**かつブラウザ単一HTML／Node.jsの両方でそのまま動作する、**BigInt 8桁固定小数点・整数円演算エンジン**の完全設計と実装コード、さらに **10,000行混在CSV（現物・信用・外貨USD・降順・異常隔離行）の実機ベンチマーク検証ハーネス** をすべて公開します。
 
 :::message
-**まずは30秒で手元の証券CSVを無料診断したい方へ**
-コードを書く前に、お手元のSBI・楽天証券CSVに文字化け（CP932破損）やExcel浮動小数点誤差が潜んでいないか、完全ローカル処理のブラウザツールで即座に確認できます（ファイルは外部サーバーへ一切送信されません）。
-- [証券CSV文字コード・構文無料診断ツール（30秒チェック）](https://dev-automation-portfolio.pages.dev/csv_encoding_diagnostics.html)
-- [TradeLens ローカル集計インタラクティブデモ](https://dev-automation-portfolio.pages.dev/demo_tradelens.html)
+**手元の証券CSVを30秒で無料診断したい方へ**
+コードを書く前に、ご自身のSBI／楽天CSVに「CP932文字化け」「前置メタ行」「Excel浮動小数点誤差」が潜んでいるか今すぐローカルブラウザ内で確認できます（ファイルは外部サーバーへ一切送信されません）。
+- [証券CSV 文字コード・構造 30秒無料診断ツール](https://dev-automation-portfolio.pages.dev/csv_encoding_diagnostics.html)
+- [TradeLens ローカル集計デモ（ブラウザ完結）](https://dev-automation-portfolio.pages.dev/demo_tradelens.html)
 :::
 
 ---
 
-## 1. アーキテクチャ全体像と3層の厳密境界設計
+## 1. アーキテクチャ設計と実務境界の整理
 
-本エンジンは、CSV生バイト列から確定整数円の損益・建玉残高・監査ログを出力するまでを以下の3層パイプラインに分離しています。
+### 1.1 処理パイプライン全体像
 
-### 1.1 第1層：バイナリ判別・前置メタ行スキップ・RFC4180パーサ
+本エンジンは、生バイト列の入力から監査ログ付きの1円単位損益レポート生成までを、副作用のない決定論的パイプラインとして設計しています。
 
-- **実バイト自動判別 (`decodeCsvBytes`)**:
-  - 先頭3バイトが `0xEF 0xBB 0xBF` なら **UTF-8 with BOM** としてBOM除去後に厳密デコード（`new TextDecoder('utf-8', { fatal: true })`）。
-  - BOMなしの場合、まず `TextDecoder('utf-8', { fatal: true })` でUTF-8妥当性を検証し、不正バイト列（`TypeError`）を検出した時点で **CP932 / Shift_JIS**（`new TextDecoder('shift_jis', { fatal: false })`）へフォールバックします。
-- **RFC4180ステートマシンパーサ (`parseRfc4180`)**:
-  - `split(',')` のような単純分割は禁止し、クォート内カンマ（`"1,200"`）、クォート内改行（`"特定\n口座"`）、エスケープ二重引用符（`""`）、CRLF/LF混在を1文字単位の状態遷移で厳密にパースします。
-- **前置メタ行自動スキップ (`detectHeaderRowIndex`)**:
-  - 先頭から走査し、「約定日 / 取引日」「銘柄コード / ティッカー」「取引 / 売買区分」「数量 / 約定数量」「単価 / 約定単価」等の必須シグネチャ列が一定数以上揃う行を真のヘッダ行と認定し、それ以前のメタ情報行をスキップします。
+| ステージ | 責務 | 解決する実務課題 |
+|---|---|---|
+| 1. 実バイト判別デコード | UTF-8 BOM (`EF BB BF`) → Strict UTF-8 → CP932 (`shift_jis`) の順で自動判別 | 文字化け・Windows-31J機種依存文字（`①`・`㈱`等）の破損防止 |
+| 2. RFC4180状態機械パース | クォート内カンマ・改行・`""` エスケープ保持＋物理行番号記録 | 銘柄名・備考欄のカンマや改行による列ズレ防止 |
+| 3. 2パス排他ヘッダ解決 | Pass 1 完全一致優先 → Pass 2 除外語句付き部分一致＋`usedCols` Set 排他割当 | `建約定日`/`建単価` と `約定日`/`約定単価` の列誤認根絶 |
+| 4. 取引種別・諸経費正規化 | 楽天2列結合（取引区分＋売買区分）、諸経費排他合算、取消/欠損/現渡の隔離 | 楽天CSV読込失敗・税込/税抜二重加算・異常行混入の防止 |
+| 5. 降順復元＆同日優先ソート | 降順CSVの実行順序復元＋同日内「現物買→信用新規→現物売→信用返済」整列 | 降順CSVでの残高破綻防止・同日買付合算の法定準拠 |
+| 6. BigInt整数円会計エンジン | 8桁固定小数点 (`10^8`)、施行令118条切上げ総平均法、2フェーズ信用建玉消込 | 浮動小数点誤差ゼロ・建玉不足時の金額重複防止・1円単位一致 |
+| 7. 実務境界監査ログ出力 | 特定/一般口座横断、外貨決済の為替基準日ズレ、未照合建玉を構造化出力 | 確定申告突合・税理士共有時の検証可能性（監査証跡）担保 |
 
-### 1.2 第2層：時系列復元・優先建玉照合・8桁スケールBigInt整数円エンジン
+### 1.2 日本の特定口座（所得税法施行令第118条）と実務境界の設計判断
 
-#### (A) 降順CSVの方向自動判定と同日内順序復元
-証券CSVの並び順を誤認しないため、`detectCsvOrderDirection` が以下の2段階で方向を判定します。
-1. **日付・時刻の隣接比較投票**: 異なる日付（または同一日内で時刻列が異なる行）の隣接ペアを走査し、`ascVotes` と `descVotes` を集計します。
-2. **同一日・時刻なしCSVのフェーズ推定**: 全行が同一日付かつ時刻列がない場合、同一銘柄・同一信用方向において返済行が新規建行より先に出現する比率から降順（証券標準）か昇順かを推定し、監査ログに記録します。
+実務で最も突合差異を生みやすい3つの境界条件について、本エンジンでは曖昧な回避をせず明示的にモデル化しています。
 
-続いて `normalizeEventOrder` が以下のルールでイベントを正規化します。
-- **現物取引（`SPOT`）**: 日本の特定口座実務（総平均法に準ずる方法）に基づき、同一日内では**買付をすべて先に合算し、その日の平均取得単価を確定させてから同日売却の原価を計算**します。
-- **信用取引（`MARGIN`）**: 日付昇順 →（時刻列があれば時刻昇順）→（時刻欠損または同秒時は、降順CSVなら `rawRowIndex` 降順反転・昇順CSVなら `rawRowIndex` 昇順）で**約定の時系列を忠実に復元**します。これにより、「09:00 新規買 → 10:30 返済売 → 14:00 新規買」という同日信用日計りや、「09:00 新規買 @1,000円 → 14:00 新規買 @1,200円 → 翌日部分返済」の降順CSVが1円も狂わず再現されます。
-
-#### (B) 信用返済の3段階優先建玉照合（Explicit Match → FIFO Fallback）
-信用返済イベントでは、対象方向（買建返済なら `LONG`、売建返済なら `SHORT`）のオープン建玉キューに対し、以下の優先度で消化対象を選定します。
-1. **Priority 1（完全一致）**: 返済行に `建日`（`refOpenDate`）と `建単価`（`refOpenPriceScaled`）が両方指定されている場合、両条件が一致するオープン建玉を優先消化。
-2. **Priority 2（片方一致）**: 建日または建単価の片方のみ指定されている場合、該当条件に一致するオープン建玉を優先消化。
-3. **Priority 3（FIFOフォールバック）**: 未指定時、または指定一致建玉の残数量を超過した分（監査警告 `LOT_MATCH_FALLBACK_FIFO` を記録）を先頭オープン建玉からFIFO消化。なお、期首持ち越し等でオープン建玉自体が不足する場合はクラッシュさせず `UNMATCHED_MARGIN_CLOSE` として隔離ログへ記録します。
-
-#### (C) 8桁スケールBigInt演算と「非負確定整数円減算」による負数丸めバグ根絶
-- **8桁高精度スケーリング (`SCALE = 10^8`)**:
-  - 単価・数量・為替レートをすべて小数点以下8桁（`100_000_000n` 倍）の `BigInt` へ変換します。これにより、SBI/楽天の投資信託単価、米国株端株（DRIP）、小数第2〜4位のTTS/TTB為替レートを無損失で保持します。
-  - 小数第9位以降に非ゼロ桁が含まれる異常値に対しても、無断切り捨ては一切行わず**対称四捨五入（Half Away From Zero）**を適用し、監査ログへ `PRECISION_ROUNDED` 警告を出力します。
-- **外貨建損益の確定整数円モデル（`openFxRateScaled` 完全活用）**:
-  - 買付・新規建時点で `openGrossYen = convertToYenFloor(priceScaled, qtyScaled, openFxRateScaled)`（1円未満切捨・非負整数円）と `openFeeYen` を確定させ、建玉ロットに残額として保持します。
-  - 返済時点で `closeGrossYen = convertToYenFloor(priceScaled, qtyScaled, closeFxRateScaled)` と `closeFeeYen` を確定させます。
-  - 部分返済では残数量比率で非負整数円を按分し、**全量消化時は残額をそのまま引き当てる**ため、複数回分割返済しても1円の端数ドリフトが発生しません。
-  - 実現損益は「ロング：`closeGrossAllocYen - openGrossAllocYen`」「ショート：`openGrossAllocYen - closeGrossAllocYen`」から諸経費を引く**非負確定整数円同士の減算のみ**で算出するため、負のBigInt除算による丸め非対称バグが構造的に発生しません。
-
-### 1.3 第3層：特定口座・一般口座・米国株外貨決済の実務境界設計
-
-ローカルCSV集計エンジンを運用する上で、プログラムで自動計算できる領域と証券会社・税務実務の境界を明確に切り分ける必要があります。
-
-| 境界テーマ | 本エンジン（OSSコア）の実装挙動 | 確定申告・特定口座実務との境界注意点 |
-| :--- | :--- | :--- |
-| **口座区分分離（特定 / 一般 / NISA）** | `口座区分 × 銘柄コード` を独立キーとして取得費プール・信用建玉を完全分離します。 | NISA口座は非課税（損益通算不可）のため、集計サマリーで特定・一般口座と合算せず別枠表示する必要があります。 |
-| **現物の総平均法と端数処理** | 同一日買付合算後に売却原価を `divFloor`（1円未満切捨）で按分し、全株売却時に残取得費を完全消化します。 | 所得税法施行令第105条・118条の「総平均法に準ずる方法」では、証券会社特定口座は1株あたり平均単価の円未満切上げを採用するケースがあり、部分売却途中のみ最大1円の差異が生じる場合があります（全売却時は残額消化で完全一致）。 |
-| **米国株外貨決済と為替換算基準日ズレ** | CSV記載の為替レート（`openFxRateScaled` / `closeFxRateScaled`）を用いて、買付・新規建時点と売却・返済時点の確定円貨額の差額を厳密計算します。 | 税務上の外貨建株式の譲渡損益は原則として**約定日（または受渡日）のTTB/TTS（対顧客電信買相場・売相場）**で換算されます。証券CSVに「約定日の参考為替レート」しか載っていない場合、年間取引報告書（受渡日確定レート適用）との間に為替換算基準日ズレによる差額が生じます。 |
-| **取消・訂正行および欠損セル（`--`）** | 取引区分に「取消」「訂正」を含む行や、単価・数量が `"--"` / 空欄の異常行は集計から自動隔離し、`auditLogs` へ行番号付きで出力します。 | 訂正後の有効行が別行で出力される証券フォーマットでは、隔離ログを目視突合することで二重計上・欠落を防げます。 |
+| 境界領域 | 実務上の落とし穴 | 本エンジンの設計仕様 |
+|---|---|---|
+| **現物売却の総平均法端数処理** | 証券会社の特定口座は所得税法施行令第118条に基づき「1株平均取得単価を円未満切上げ」して売却原価を算出する。切捨比例按分では部分売却時に差異が出る。 | デフォルトを `STATUTORY_CEIL_UNIT`（1株平均取得単価切上げ×売却株数、全株売却時は残簿価一致、同日買付先合算）とし、検算用に `EXACT_PRORATA_FLOOR` への切替も提供。 |
+| **特定口座と一般口座の混在** | 証券会社の特定口座年間取引報告書は特定口座のみで計算される一方、確定申告で同一銘柄を特定・一般の両口座で売却した場合は合算総平均法の確認が必要。 | 内部簿価プールを `${account}::${symbol}` で分離して特定口座報告書と1円一致させつつ、同一銘柄の複数口座取引を検知して `CROSS_ACCOUNT_SAME_SYMBOL` 監査警告を自動出力。 |
+| **米国株の外貨決済・為替基準日ズレ** | 証券CSVには約定日の参考為替レートのみが出力される（または `"--"` で欠落する）ケースが多いが、外貨決済の税務換算は原則「受渡日のTTS（買付）／TTB（売却）」。 | `currency !== 'JPY'` で為替欠損なら `MISSING_FX_RATE` として隔離（`fxRate=1` の危険な補完を禁止）。外貨決済かつ `fxBasisDate !== settlementDate` なら `FX_BASIS_DATE_DRIFT` 監査ログを出力。 |
 
 ---
 
-## 2. 完全自己完結・外部通信ゼロ単一HTML/JS実装
+## 2. 外部通信ゼロの単一JSコア＆ローカルHTML完全実装
 
-以下のコード全体を `tradelens_local_core.html` としてローカル保存し、Chrome / Edge / Safari / Firefox で開くだけで動作します。外部CDN、`fetch`、`XMLHttpRequest`、外部フォントは一切使用していません。
+### 2.1 コアエンジン全文（`tradelens-core.mjs`）
 
-また、`<script>` 内の `// === TRADELENS_CORE_START ===` から `// === TRADELENS_CORE_END ===` までのコアモジュールは、後述の Node.js 検証スクリプトからそのまま抽出・インポートして実機ベンチマークを実行できる構造になっています。
+以下のコードは外部パッケージ・外部CDN・ネットワークAPIを一切使用せず、Node.js（18以上）およびモダンブラウザの双方でそのまま動作します。第3章の検証ハーネスはこのコードブロック（`TRADELENS_CORE_START`〜`TRADELENS_CORE_END`）を直接抽出して実機テストを実行します。
 
-```html
-<!DOCTYPE html>
-<html lang="ja">
-<head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>TradeLens Local CSV Core (Offline BigInt Engine)</title>
-  <style>
-    :root { --bg: #0f172a; --card: #1e293b; --text: #f8fafc; --muted: #94a3b8; --accent: #38bdf8; --ok: #22c55e; --warn: #f59e0b; --err: #ef4444; }
-    body { font-family: system-ui, -apple-system, sans-serif; background: var(--bg); color: var(--text); margin: 0; padding: 24px; line-height: 1.6; }
-    .wrap { max-width: 1080px; margin: 0 auto; }
-    .card { background: var(--card); border-radius: 10px; padding: 20px; margin-bottom: 18px; border: 1px solid #334155; }
-    h1 { margin-top: 0; font-size: 1.4rem; color: var(--accent); }
-    .drop { border: 2px dashed var(--accent); border-radius: 8px; padding: 24px; text-align: center; cursor: pointer; }
-    .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; }
-    .kpi { background: #0f172a; padding: 14px; border-radius: 8px; border: 1px solid #334155; }
-    .kpi-label { font-size: 0.8rem; color: var(--muted); }
-    .kpi-val { font-size: 1.35rem; font-weight: 700; margin-top: 4px; }
-    table { width: 100%; border-collapse: collapse; font-size: 0.88rem; margin-top: 10px; }
-    th, td { border-bottom: 1px solid #334155; padding: 8px; text-align: left; }
-    th { color: var(--muted); }
-    .num { text-align: right; font-variant-numeric: tabular-nums; }
-    .pos { color: var(--ok); }
-    .neg { color: var(--err); }
-    .warn { color: var(--warn); }
-    pre { background: #020617; padding: 12px; border-radius: 6px; overflow-x: auto; font-size: 0.82rem; }
-  </style>
-</head>
-<body>
-<div class="wrap">
-  <div class="card">
-    <h1>TradeLens Local CSV Core（完全オフライン・BigInt整数円エンジン）</h1>
-    <p style="color:var(--muted);margin:0 0 12px;">SBI証券・楽天証券のCP932 / UTF-8 BOM CSVをブラウザ内だけで正規化・集計します。外部通信は一切発生しません。</p>
-    <div id="dropZone" class="drop">
-      <input id="fileInput" type="file" accept=".csv,text/csv" style="display:none" />
-      CSVファイルをここにドラッグ＆ドロップ、またはクリックして選択
-    </div>
-  </div>
-  <div id="output" style="display:none;">
-    <div class="card">
-      <div class="grid" id="kpiGrid"></div>
-    </div>
-    <div class="card">
-      <h2 style="margin-top:0;font-size:1.1rem;">実現損益明細（整数円・諸経費控除後）</h2>
-      <table id="pnlTable">
-        <thead><tr><th>約定日</th><th>口座</th><th>銘柄</th><th>種別</th><th class="num">数量</th><th class="num">純損益(円)</th><th>照合方式</th></tr></thead>
-        <tbody></tbody>
-      </table>
-    </div>
-    <div class="card">
-      <h2 style="margin-top:0;font-size:1.1rem;">監査ログ・隔離行（異常セル / 取消行 / 丸め警告）</h2>
-      <pre id="auditOut"></pre>
-    </div>
-  </div>
-</div>
-
-<script>
+```js
 // === TRADELENS_CORE_START ===
-const SCALE_DIGITS = 8;
-const SCALE = 100000000n; // 10^8: 米国株端株・投信単価・TTS/TTB為替レートを無損失保持
-const PRICE_SCALE = SCALE;
-const QTY_SCALE = SCALE;
-const RATE_SCALE = SCALE;
-const CONVERT_DENOM = PRICE_SCALE * QTY_SCALE * RATE_SCALE; // 10^24n
+export const SCALE = 100_000_000n;
+const SCALE_SQ = SCALE * SCALE;
+const SCALE_CU = SCALE * SCALE * SCALE;
 
-/**
- * 数学的床関数（負の無限大方向への丸め）: den > 0n 前提
- */
-function divFloor(num, den) {
-  if (den <= 0n) throw new RangeError('Denominator must be positive BigInt');
-  const q = num / den;
-  const r = num % den;
-  if (r !== 0n && num < 0n) return q - 1n;
-  return q;
+export const COST_BASIS_MODE = Object.freeze({
+  STATUTORY_CEIL_UNIT: 'STATUTORY_CEIL_UNIT',
+  EXACT_PRORATA_FLOOR: 'EXACT_PRORATA_FLOOR',
+});
+
+const MISSING_MARKERS = new Set([
+  '', '-', '--', '---', '－', '―', 'ー', 'n/a', 'na', 'null', 'undefined', '*', 'なし',
+]);
+
+export function isMissingCell(raw) {
+  if (raw === null || raw === undefined) return true;
+  const s = String(raw).trim().toLowerCase();
+  return MISSING_MARKERS.has(s);
 }
 
-/**
- * 対称0方向切捨（正負対称に絶対値を切り捨て）: den > 0n 前提
- */
-function divSymTruncZero(num, den) {
-  if (den <= 0n) throw new RangeError('Denominator must be positive BigInt');
+export function divFloorPos(num, den) {
+  if (den <= 0n) throw new Error('Denominator must be positive');
+  if (num < 0n) throw new Error('Numerator must be non-negative');
   return num / den;
 }
 
-/**
- * 対称四捨五入（Half Away From Zero）: den > 0n 前提
- */
-function divSymHalfAwayFromZero(num, den) {
-  if (den <= 0n) throw new RangeError('Denominator must be positive BigInt');
-  const sign = num < 0n ? -1n : 1n;
-  const absNum = num < 0n ? -num : num;
-  return sign * ((absNum * 2n + den) / (den * 2n));
+export function divCeilPos(num, den) {
+  if (den <= 0n) throw new Error('Denominator must be positive');
+  if (num < 0n) throw new Error('Numerator must be non-negative');
+  if (num === 0n) return 0n;
+  return (num + den - 1n) / den;
 }
 
-/**
- * 小数文字列を 10^scaleDigits 倍の BigInt へ変換。
- * scaleDigits 超過桁に非ゼロがある場合は無断切捨せず対称四捨五入し rounded=true を返す。
- */
-function parseDecimalToScaledBigInt(raw, scaleDigits = SCALE_DIGITS) {
-  if (raw === null || raw === undefined) return null;
-  const cleaned = String(raw).trim().replace(/[,¥$円\s]/g, '');
-  if (!cleaned || cleaned === '--' || cleaned === '-' || cleaned === 'N/A') return null;
-  const m = /^([+-]?)(\d+)(?:\.(\d+))?$/.exec(cleaned);
-  if (!m) return null;
-  const sign = m[1] === '-' ? -1n : 1n;
-  const intPart = m[2];
-  const fracPart = m[3] || '';
-  if (fracPart.length <= scaleDigits) {
-    const padded = fracPart.padEnd(scaleDigits, '0');
-    return {
-      value: sign * BigInt(intPart + padded),
-      rounded: false,
-      originalDecimals: fracPart.length
-    };
+export function parseDecimalToScaledBigInt(raw) {
+  if (isMissingCell(raw)) return { status: 'MISSING', value: null };
+  let s = String(raw).trim();
+  let neg = false;
+  if (s.startsWith('(') && s.endsWith(')')) {
+    neg = true;
+    s = s.slice(1, -1).trim();
   }
-  const kept = fracPart.slice(0, scaleDigits);
-  const extra = fracPart.slice(scaleDigits);
-  const hasNonZeroExtra = /[1-9]/.test(extra);
-  let absVal = BigInt(intPart + kept);
-  if (extra[0] >= '5') {
-    absVal += 1n;
+  s = s
+    .replace(/[\u3000\s,¥￥$円株口]/g, '')
+    .replace(/[＋]/g, '+')
+    .replace(/[－−]/g, '-');
+  if (s.startsWith('+')) {
+    s = s.slice(1);
+  } else if (s.startsWith('-')) {
+    neg = !neg;
+    s = s.slice(1);
   }
-  return {
-    value: sign * absVal,
-    rounded: hasNonZeroExtra,
-    originalDecimals: fracPart.length
-  };
+  const m = /^(\d+)(?:\.(\d+))?$/.exec(s);
+  if (!m) return { status: 'INVALID', value: null };
+
+  const intPart = m[1];
+  const fracPart = m[2] || '';
+  let scaledMag;
+  if (fracPart.length <= 8) {
+    const padded = fracPart.padEnd(8, '0');
+    scaledMag = BigInt(intPart + padded);
+  } else {
+    const kept = fracPart.slice(0, 8);
+    const roundDigit = fracPart[8];
+    scaledMag = BigInt(intPart + kept) + (roundDigit >= '5' ? 1n : 0n);
+  }
+  const value = neg && scaledMag !== 0n ? -scaledMag : scaledMag;
+  return { status: 'OK', value };
 }
 
-/**
- * 非負の単価・数量・為替レート（各 10^8 スケール）から確定整数円（1円未満切捨）を算出
- */
-function convertToYenFloor(priceScaled, qtyScaled, fxRateScaled) {
-  if (priceScaled < 0n || qtyScaled < 0n || fxRateScaled < 0n) {
-    throw new RangeError('convertToYenFloor expects non-negative scaled BigInt inputs');
-  }
-  return divFloor(priceScaled * qtyScaled * fxRateScaled, CONVERT_DENOM);
-}
+export function decodeCsvBytes(input) {
+  const bytes = input instanceof Uint8Array
+    ? input
+    : input instanceof ArrayBuffer
+      ? new Uint8Array(input)
+      : new TextEncoder().encode(String(input));
 
-/**
- * 外貨手数料（10^8スケール）を為替レート（10^8スケール）で確定整数円（1円未満切捨）へ換算
- */
-function convertFeeToYenFloor(feeScaled, fxRateScaled) {
-  if (feeScaled < 0n || fxRateScaled < 0n) {
-    throw new RangeError('convertFeeToYenFloor expects non-negative scaled BigInt inputs');
-  }
-  return divFloor(feeScaled * fxRateScaled, PRICE_SCALE * RATE_SCALE);
-}
-
-/**
- * 第1層(A): UTF-8 BOM / UTF-8 / CP932(Shift_JIS) 実バイト自動判別デコーダ
- */
-function decodeCsvBytes(inputBytes) {
-  const bytes = inputBytes instanceof Uint8Array ? inputBytes : new Uint8Array(inputBytes);
   if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-    const text = new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(3));
-    return { text, encoding: 'utf-8-bom' };
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes.subarray(3));
+    return { encoding: 'utf-8-bom', text, replacementCount: 0 };
   }
   try {
     const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-    return { text, encoding: 'utf-8' };
-  } catch (_) {
+    return { encoding: 'utf-8', text, replacementCount: 0 };
+  } catch {
     const text = new TextDecoder('shift_jis', { fatal: false }).decode(bytes);
-    return { text, encoding: 'cp932-shift_jis' };
+    let replacementCount = 0;
+    for (let i = 0; i < text.length; i++) {
+      if (text.charCodeAt(i) === 0xfffd) replacementCount++;
+    }
+    return { encoding: 'cp932', text, replacementCount };
   }
 }
 
-/**
- * 第1層(B): RFC4180厳密ステートマシンパーサ（クォート内カンマ・改行・エスケープ""対応）
- */
-function parseRfc4180(text) {
+export function parseCsvRfc4180(text) {
   const rows = [];
-  let row = [];
-  let field = '';
+  let fields = [];
+  let cur = '';
   let inQuotes = false;
-  const len = text.length;
+  let lineNo = 1;
+  let recordStartLine = 1;
 
-  for (let i = 0; i < len; i++) {
+  for (let i = 0; i < text.length; i++) {
     const ch = text[i];
     if (inQuotes) {
       if (ch === '"') {
-        if (i + 1 < len && text[i + 1] === '"') {
-          field += '"';
+        if (text[i + 1] === '"') {
+          cur += '"';
           i++;
         } else {
           inQuotes = false;
         }
       } else {
-        field += ch;
+        if (ch === '\r' && text[i + 1] === '\n') {
+          cur += '\n';
+          i++;
+          lineNo++;
+        } else if (ch === '\n' || ch === '\r') {
+          cur += '\n';
+          lineNo++;
+        } else {
+          cur += ch;
+        }
       }
     } else {
-      if (ch === '"' && field.length === 0) {
+      if (ch === '"' && cur.length === 0) {
         inQuotes = true;
       } else if (ch === ',') {
-        row.push(field);
-        field = '';
+        fields.push(cur);
+        cur = '';
       } else if (ch === '\r' || ch === '\n') {
-        if (ch === '\r' && i + 1 < len && text[i + 1] === '\n') i++;
-        row.push(field);
-        if (row.some((cell) => cell.trim() !== '')) {
-          rows.push(row);
+        if (ch === '\r' && text[i + 1] === '\n') i++;
+        fields.push(cur);
+        if (!(fields.length === 1 && fields[0].trim() === '')) {
+          rows.push({ rawLineNo: recordStartLine, fields });
         }
-        row = [];
-        field = '';
+        fields = [];
+        cur = '';
+        lineNo++;
+        recordStartLine = lineNo;
       } else {
-        field += ch;
+        cur += ch;
       }
     }
   }
-  if (field.length > 0 || row.length > 0) {
-    row.push(field);
-    if (row.some((cell) => cell.trim() !== '')) {
-      rows.push(row);
+  if (cur.length > 0 || fields.length > 0) {
+    fields.push(cur);
+    if (!(fields.length === 1 && fields[0].trim() === '')) {
+      rows.push({ rawLineNo: recordStartLine, fields });
     }
   }
   return rows;
 }
 
-/**
- * 第1層(C): 前置メタ行スキップ＆ヘッダ行自動検出
- */
-const HEADER_ALIASES = {
-  tradeDate: ['約定日', '取引日', '約定年月日', 'trade_date', 'date'],
-  tradeTime: ['約定時刻', '時刻', '約定時間', 'trade_time', 'time'],
-  symbol: ['銘柄コード', 'ティッカー', 'コード', '銘柄', 'symbol', 'ticker'],
-  account: ['口座', '口座区分', '預り区分', 'account'],
-  action: ['取引', '売買区分', '取引区分', '売買', 'action', 'side'],
-  qty: ['約定数量', '数量', '株数', 'qty', 'quantity'],
-  price: ['約定単価', '単価', '約定価格', 'price'],
-  fee: ['手数料', '手数料/諸経費等', '諸経費', '手数料等', 'fee', 'commission'],
-  currency: ['通貨', '決済通貨', 'currency'],
-  fxRate: ['為替レート', '為替', '適用為替レート', 'fx_rate', 'fx'],
-  refOpenDate: ['建約定日', '建日', '新規建日', 'open_date'],
-  refOpenPrice: ['建単価', '建値', '新規建単価', 'open_price'],
-  status: ['状態', '取消', '備考', 'status', 'note']
-};
-
-function normalizeHeaderName(cell) {
-  return String(cell || '').replace(/[\s\u3000\r\n]/g, '').toLowerCase();
+function normalizeHeaderCell(raw) {
+  return String(raw || '')
+    .replace(/^\uFEFF/, '')
+    .normalize('NFKC')
+    .replace(/[\u3000\s\r\n]+/g, '')
+    .trim();
 }
 
-function detectHeaderRowIndex(rows) {
-  const maxScan = Math.min(rows.length, 30);
-  for (let i = 0; i < maxScan; i++) {
-    const normalized = rows[i].map(normalizeHeaderName);
+const HEADER_SPECS = [
+  { key: 'refOpenDate', exact: ['建約定日', '建日', '新規約定日', '新規建日', '返済元建日', 'open_date', 'ref_open_date'], sub: ['建約定日', '建日'], exclude: [] },
+  { key: 'refOpenPrice', exact: ['建単価', '建値', '新規建単価', '新規約定単価', '返済元建単価', 'open_price', 'ref_open_price'], sub: ['建単価', '建値'], exclude: [] },
+  { key: 'refLotId', exact: ['建玉番号', '建玉ID', '新規約定番号', '建約定番号', 'lot_id', 'ref_lot_id'], sub: ['建玉番号', '建玉ID'], exclude: [] },
+  { key: 'feeAllIn', exact: ['手数料/諸経費等', '諸費用合計', '費用合計', '手数料諸経費等', 'fee_all_in'], sub: ['手数料/諸経費', '諸費用合計'], exclude: [] },
+  { key: 'commissionTaxIncl', exact: ['手数料(税込)', '税込手数料', '手数料合計', 'commission_tax_incl', 'fee_total'], sub: ['手数料(税込)', '税込手数料'], exclude: [] },
+  { key: 'feeTax', exact: ['消費税', '手数料消費税', '消費税[円]', '消費税等', 'fee_tax'], sub: ['消費税'], exclude: ['税込'] },
+  { key: 'interestFee', exact: ['金利', '買方金利', '金利[円]', '金利・貸株料', '金利/貸株料', 'interest_fee', 'margin_interest'], sub: ['金利'], exclude: [] },
+  { key: 'stockLendingFee', exact: ['貸株料', '逆日歩', '品貸料', '貸株料[円]', 'lending_fee'], sub: ['貸株料', '逆日歩'], exclude: [] },
+  { key: 'otherExpenses', exact: ['諸経費', '諸費用', '管理費', '事務管理費', '名義書換料', 'その他費用', 'other_fee'], sub: ['諸経費', '諸費用', '管理費'], exclude: ['合計'] },
+  { key: 'feeBase', exact: ['手数料', '委託手数料', '売買手数料', '手数料(税抜)', '手数料[円]', 'fee_base', 'fee'], sub: ['手数料'], exclude: ['税込', '合計', '消費', '諸経費'] },
+  { key: 'tradeCategory', exact: ['取引区分', '信用区分', '取引種別', 'trade_category'], sub: ['取引区分'], exclude: ['売買・取引'] },
+  { key: 'side', exact: ['売買区分', '売買', '売買種別', 'side'], sub: ['売買区分'], exclude: [] },
+  { key: 'action', exact: ['取引', '売買・取引区分', '取引内容', '売買取引区分', 'action'], sub: ['取引内容', '売買・取引'], exclude: [] },
+  { key: 'fxBasisDate', exact: ['為替基準日', '換算基準日', 'fx_basis_date', 'fx_date'], sub: ['為替基準日', '換算基準日'], exclude: [] },
+  { key: 'settlementDate', exact: ['受渡日', '国内受渡日', 'settlement_date'], sub: ['受渡日'], exclude: [] },
+  { key: 'tradeDate', exact: ['約定日', '国内約定日', '現地約定日', '取引日', '約定日時', 'trade_date', 'date'], sub: ['約定日', '取引日'], exclude: ['建', '受渡', '為替', '基準'] },
+  { key: 'tradeTime', exact: ['約定時刻', '約定時間', '時刻', 'trade_time', 'time'], sub: ['約定時刻', '約定時間'], exclude: [] },
+  { key: 'symbol', exact: ['銘柄コード', 'コード', 'ティッカー', '銘柄', 'symbol', 'ticker', 'code'], sub: ['銘柄コード', 'ティッカー'], exclude: ['名'] },
+  { key: 'symbolName', exact: ['銘柄名', '銘柄名称', 'symbol_name'], sub: ['銘柄名'], exclude: [] },
+  { key: 'account', exact: ['口座', '口座区分', '預り区分', '口座種別', '預り', 'account'], sub: ['口座', '預り'], exclude: [] },
+  { key: 'qty', exact: ['約定数量', '数量', '約定株数', '株数', '数量[株]', '数量(株)', 'qty', 'quantity'], sub: ['数量', '株数'], exclude: ['残', '可能'] },
+  { key: 'price', exact: ['約定単価', '単価', '約定価格', '約定単価[円]', '約定単価(円)', '約定単価[USドル]', 'price'], sub: ['約定単価', '単価'], exclude: ['建', '平均', '評価', '参考'] },
+  { key: 'grossAmount', exact: ['約定代金', '受渡金額', '受渡金額/決済損益', '受渡金額[円]', '約定金額', 'gross_amount', 'amount'], sub: ['約定代金', '受渡金額'], exclude: [] },
+  { key: 'currency', exact: ['通貨', '決済通貨', '建通貨', 'currency'], sub: ['通貨'], exclude: [] },
+  { key: 'fxRate', exact: ['為替レート', '適用為替レート', '約定為替レート', '為替', 'fx_rate', 'fx'], sub: ['為替レート', '為替'], exclude: ['基準日'] },
+  { key: 'settlementMethod', exact: ['決済方法', '外貨決済区分', 'settlement_method'], sub: ['決済方法'], exclude: [] },
+  { key: 'status', exact: ['状態', 'ステータス', '約定状態', '取消区分', '備考', 'status', 'note'], sub: ['状態', 'ステータス', '取消'], exclude: [] },
+];
+
+export function detectHeaderRowIndex(rows) {
+  const limit = Math.min(rows.length, 30);
+  let best = null;
+
+  for (let r = 0; r < limit; r++) {
+    const normHeaders = rows[r].fields.map(normalizeHeaderCell);
     const colMap = {};
-    for (const [key, aliases] of Object.entries(HEADER_ALIASES)) {
-      const idx = normalized.findIndex((h) => aliases.some((a) => h === a.toLowerCase() || h.includes(a.toLowerCase())));
-      if (idx !== -1) colMap[key] = idx;
+    const usedCols = new Set();
+
+    // Pass 1: Strict exact match with exclusive column reservation
+    for (const spec of HEADER_SPECS) {
+      for (const alias of spec.exact) {
+        const aliasLower = alias.toLowerCase();
+        const idx = normHeaders.findIndex((h, c) => !usedCols.has(c) && h.toLowerCase() === aliasLower);
+        if (idx !== -1) {
+          colMap[spec.key] = idx;
+          usedCols.add(idx);
+          break;
+        }
+      }
     }
-    const coreCount = ['tradeDate', 'symbol', 'action', 'qty', 'price'].filter((k) => colMap[k] !== undefined).length;
-    if (coreCount >= 4) {
-      return { headerRowIndex: i, colMap };
+
+    // Pass 2: Constrained substring fallback with negative exclusion & usedCols guard
+    for (const spec of HEADER_SPECS) {
+      if (colMap[spec.key] !== undefined) continue;
+      for (const sub of spec.sub) {
+        const subLower = sub.toLowerCase();
+        const idx = normHeaders.findIndex((h, c) => {
+          if (usedCols.has(c)) return false;
+          const hLower = h.toLowerCase();
+          if (!hLower.includes(subLower)) return false;
+          return !spec.exclude.some((ex) => hLower.includes(ex.toLowerCase()));
+        });
+        if (idx !== -1) {
+          colMap[spec.key] = idx;
+          usedCols.add(idx);
+          break;
+        }
+      }
     }
-  }
-  return { headerRowIndex: -1, colMap: {} };
-}
 
-function normalizeDate(raw) {
-  const s = String(raw || '').trim();
-  const m = /^(\d{4})[\/\-年](\d{1,2})[\/\-月](\d{1,2})/.exec(s);
-  if (!m) return null;
-  return `${m[1]}-${m[2].padStart(2, '0')}-${m[3].padStart(2, '0')}`;
-}
+    const hasDate = colMap.tradeDate !== undefined || colMap.settlementDate !== undefined;
+    const hasCore = hasDate && colMap.symbol !== undefined && colMap.qty !== undefined && colMap.price !== undefined;
+    const hasAction = colMap.action !== undefined || (colMap.tradeCategory !== undefined && colMap.side !== undefined) || colMap.side !== undefined;
 
-function normalizeTime(raw) {
-  const s = String(raw || '').trim();
-  if (!s || s === '--') return '';
-  const m = /^(\d{1,2}):(\d{2})(?::(\d{2}))?/.exec(s);
-  if (!m) return '';
-  return `${m[1].padStart(2, '0')}:${m[2]}:${m[3] || '00'}`;
-}
-
-function classifyAction(rawAction) {
-  const s = String(rawAction || '').replace(/[\s\u3000]/g, '');
-  if (!s) return null;
-  if (/取消|訂正|キャンセル|cancel/i.test(s)) return { kind: 'CANCELLED', raw: s };
-  if (/信用.*(新規買|買建)|margin_open_long/i.test(s)) return { kind: 'MARGIN_OPEN', side: 'LONG' };
-  if (/信用.*(新規売|売建)|margin_open_short/i.test(s)) return { kind: 'MARGIN_OPEN', side: 'SHORT' };
-  if (/信用.*(返済売|売埋)|margin_close_long/i.test(s)) return { kind: 'MARGIN_CLOSE', side: 'LONG' };
-  if (/信用.*(返済買|買埋)|margin_close_short/i.test(s)) return { kind: 'MARGIN_CLOSE', side: 'SHORT' };
-  if (/現物買|株式現物買|買付|spot_buy|^買$/i.test(s)) return { kind: 'SPOT_BUY' };
-  if (/現物売|株式現物売|売付|売却|spot_sell|^売$/i.test(s)) return { kind: 'SPOT_SELL' };
-  return null;
-}
-
-/**
- * 第2層(A): CSV全体の時系列方向（ASCENDING / DESCENDING）自動判定
- */
-function detectCsvOrderDirection(events, auditLogs) {
-  let ascVotes = 0;
-  let descVotes = 0;
-  for (let i = 0; i < events.length - 1; i++) {
-    const a = events[i];
-    const b = events[i + 1];
-    if (a.tradeDate !== b.tradeDate) {
-      if (a.tradeDate < b.tradeDate) ascVotes++;
-      else descVotes++;
-    } else if (a.tradeTime && b.tradeTime && a.tradeTime !== b.tradeTime) {
-      if (a.tradeTime < b.tradeTime) ascVotes++;
-      else descVotes++;
-    }
-  }
-  if (descVotes > ascVotes) return 'DESCENDING';
-  if (ascVotes > descVotes) return 'ASCENDING';
-
-  // 全行同一日かつ時刻なしの場合、信用返済先行比率で方向推定
-  let closeBeforeOpen = 0;
-  let openBeforeClose = 0;
-  const seenOpen = new Set();
-  const seenClose = new Set();
-  for (const ev of events) {
-    if (ev.kind === 'MARGIN_OPEN' || ev.kind === 'MARGIN_CLOSE') {
-      const k = `${ev.account}::${ev.symbol}::${ev.side}`;
-      if (ev.kind === 'MARGIN_OPEN') {
-        if (seenClose.has(k)) closeBeforeOpen++;
-        seenOpen.add(k);
-      } else {
-        if (seenOpen.has(k)) openBeforeClose++;
-        seenClose.add(k);
+    if (hasCore && hasAction) {
+      const score = Object.keys(colMap).length;
+      if (!best || score > best.score) {
+        best = { headerRowIndex: r, headerRawLineNo: rows[r].rawLineNo, colMap, score };
       }
     }
   }
-  if (closeBeforeOpen > openBeforeClose) {
-    auditLogs.push({
-      level: 'INFO',
-      code: 'ORDER_INFERRED_FROM_EVENT_PHASE',
-      rowIndex: -1,
-      message: '同一日・時刻なしCSVのため信用返済先行パターンから降順(DESCENDING)と推定しました'
-    });
-    return 'DESCENDING';
-  }
-  return 'ASCENDING';
+  return best;
 }
 
-/**
- * 第2層(B): 時系列正規化（現物は同日買付優先、信用は降順反転含む厳密時系列復元）
- */
-function normalizeEventOrder(events, direction) {
-  const sorted = events.slice().sort((a, b) => {
-    if (a.tradeDate !== b.tradeDate) {
-      return a.tradeDate < b.tradeDate ? -1 : 1;
+export function parseDateAndTime(rawDate, rawTime) {
+  if (isMissingCell(rawDate)) return { date: null, time: '' };
+  const s = String(rawDate).trim().replace(/[年月]/g, '-').replace(/日/g, '');
+  let m = /^(\d{4})[\/.\-](\d{1,2})[\/.\-](\d{1,2})(?:[T\s]+(\d{1,2}:\d{2}(?::\d{2})?))?/.exec(s);
+  if (!m) {
+    const compact = /^(\d{4})(\d{2})(\d{2})$/.exec(s);
+    if (compact) m = [s, compact[1], compact[2], compact[3], ''];
+  }
+  if (!m) return { date: null, time: '' };
+
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(Date.UTC(y, mo - 1, d));
+  if (dt.getUTCFullYear() !== y || dt.getUTCMonth() !== mo - 1 || dt.getUTCDate() !== d) {
+    return { date: null, time: '' };
+  }
+  const date = `${String(y).padStart(4, '0')}-${String(mo).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+  let time = !isMissingCell(rawTime) ? String(rawTime).trim() : (m[4] || '');
+  if (time && /^\d:\d{2}/.test(time)) time = '0' + time;
+  return { date, time };
+}
+
+export function normalizeAction(actionRaw, tradeCategoryRaw, sideRaw, statusRaw) {
+  const act = isMissingCell(actionRaw) ? '' : String(actionRaw).normalize('NFKC').trim();
+  const cat = isMissingCell(tradeCategoryRaw) ? '' : String(tradeCategoryRaw).normalize('NFKC').trim();
+  const side = isMissingCell(sideRaw) ? '' : String(sideRaw).normalize('NFKC').trim();
+  const st = isMissingCell(statusRaw) ? '' : String(statusRaw).normalize('NFKC').trim();
+  const combined = `${act} ${cat} ${side} ${st}`.trim();
+
+  if (/取消|訂正|失効|エラー|CANCEL|VOID|REVERSAL/i.test(st) || /取消|訂正|失効|CANCEL|VOID/i.test(`${act} ${cat}`)) {
+    return 'CANCEL_OR_CORRECTION';
+  }
+  if (/現渡|現引/.test(combined)) {
+    return 'UNSUPPORTED_PHYSICAL_DELIVERY';
+  }
+
+  // Rakuten 2-column split resolution (取引区分 + 売買区分)
+  if (cat && side) {
+    const isMargin = /信用|制度|一般信用|一日信用|MARGIN/i.test(cat);
+    const isSpot = /現物|SPOT/i.test(cat);
+    const isClose = /返済|決済|埋|CLOSE/i.test(cat) || /返済|埋/.test(side);
+    const isOpen = /新規|建|OPEN/i.test(cat) || /建/.test(side);
+    const isBuy = /買|BUY/i.test(side);
+    const isSell = /売|SELL/i.test(side);
+
+    if (isMargin) {
+      if (isClose && isSell) return 'MARGIN_CLOSE_LONG';
+      if (isClose && isBuy) return 'MARGIN_CLOSE_SHORT';
+      if (isOpen && isBuy) return 'MARGIN_OPEN_LONG';
+      if (isOpen && isSell) return 'MARGIN_OPEN_SHORT';
     }
-    const aIsSpot = a.kind === 'SPOT_BUY' || a.kind === 'SPOT_SELL';
-    const bIsSpot = b.kind === 'SPOT_BUY' || b.kind === 'SPOT_SELL';
-    if (aIsSpot && bIsSpot && a.kind !== b.kind) {
-      // 現物は日本の総平均法実務に準拠し同日買付を先に合算してから同日売却を評価
-      return a.kind === 'SPOT_BUY' ? -1 : 1;
+    if (isSpot) {
+      if (isBuy) return 'SPOT_BUY';
+      if (isSell) return 'SPOT_SELL';
     }
+  }
+
+  // SBI single-column & generic canonical resolution
+  const merged = `${act}${cat}${side}`.replace(/\s+/g, '');
+  if (/信用返済売|信用売埋|返済売|売埋|MARGIN_CLOSE_LONG/i.test(merged)) return 'MARGIN_CLOSE_LONG';
+  if (/信用返済買|信用買埋|返済買|買埋|MARGIN_CLOSE_SHORT/i.test(merged)) return 'MARGIN_CLOSE_SHORT';
+  if (/信用新規買|制度信用新規買|一般信用新規買|新規買建|買建|MARGIN_OPEN_LONG/i.test(merged)) return 'MARGIN_OPEN_LONG';
+  if (/信用新規売|制度信用新規売|一般信用新規売|新規売建|売建|MARGIN_OPEN_SHORT/i.test(merged)) return 'MARGIN_OPEN_SHORT';
+  if (/株式現物買|現物買付|現物買|SPOT_BUY|^買付?$/i.test(merged)) return 'SPOT_BUY';
+  if (/株式現物売|現物売付|現物売|SPOT_SELL|^売付?$/i.test(merged)) return 'SPOT_SELL';
+
+  return 'UNKNOWN_ACTION';
+}
+
+const ACTION_PHASE_PRIORITY = Object.freeze({
+  SPOT_BUY: 1,
+  MARGIN_OPEN_LONG: 2,
+  MARGIN_OPEN_SHORT: 2,
+  SPOT_SELL: 3,
+  MARGIN_CLOSE_LONG: 4,
+  MARGIN_CLOSE_SHORT: 4,
+});
+
+function readCell(fields, idx) {
+  return idx === undefined || idx >= fields.length ? '' : fields[idx];
+}
+
+function parseFeeScaled(fields, colMap, rawLineNo, warnings) {
+  const parseOpt = (key) => {
+    const raw = readCell(fields, colMap[key]);
+    const res = parseDecimalToScaledBigInt(raw);
+    if (res.status === 'INVALID') {
+      warnings.push({ code: 'INVALID_FEE_CELL', rawLineNo, field: key, raw });
+      return { present: false, value: 0n };
+    }
+    return { present: res.status === 'OK', value: res.status === 'OK' ? res.value : 0n };
+  };
+
+  const allIn = parseOpt('feeAllIn');
+  const taxIncl = parseOpt('commissionTaxIncl');
+  const base = parseOpt('feeBase');
+  const tax = parseOpt('feeTax');
+  const interest = parseOpt('interestFee');
+  const lending = parseOpt('stockLendingFee');
+  const other = parseOpt('otherExpenses');
+
+  if (allIn.present) {
+    if (base.value !== 0n || tax.value !== 0n || interest.value !== 0n || lending.value !== 0n || other.value !== 0n) {
+      warnings.push({ code: 'FEE_DOUBLE_COUNT_GUARDED', rawLineNo, message: 'feeAllIn present; component fee columns excluded' });
+    }
+    return allIn.value;
+  }
+  if (taxIncl.present) {
+    if (base.value !== 0n || tax.value !== 0n) {
+      warnings.push({ code: 'FEE_DOUBLE_COUNT_GUARDED', rawLineNo, message: 'commissionTaxIncl present; feeBase/feeTax excluded' });
+    }
+    return taxIncl.value + interest.value + lending.value + other.value;
+  }
+  return base.value + tax.value + interest.value + lending.value + other.value;
+}
+
+export function runBacktestEngine(csvInput, options = {}) {
+  const costBasisMode = options.costBasisMode || COST_BASIS_MODE.STATUTORY_CEIL_UNIT;
+  const decoded = decodeCsvBytes(csvInput);
+  const rows = parseCsvRfc4180(decoded.text);
+  const headerInfo = detectHeaderRowIndex(rows);
+
+  if (!headerInfo) {
+    throw new Error('HEADER_NOT_FOUND: Required brokerage CSV columns could not be detected');
+  }
+
+  const { headerRowIndex, headerRawLineNo, colMap } = headerInfo;
+  const anomalies = [];
+  const auditWarnings = [];
+  const rawEvents = [];
+  const symbolAccounts = new Map();
+
+  for (let i = headerRowIndex + 1; i < rows.length; i++) {
+    const { rawLineNo, fields } = rows[i];
+    const actionRaw = readCell(fields, colMap.action);
+    const tradeCategoryRaw = readCell(fields, colMap.tradeCategory);
+    const sideRaw = readCell(fields, colMap.side);
+    const statusRaw = readCell(fields, colMap.status);
+
+    const action = normalizeAction(actionRaw, tradeCategoryRaw, sideRaw, statusRaw);
+    if (action === 'CANCEL_OR_CORRECTION' || action === 'UNSUPPORTED_PHYSICAL_DELIVERY' || action === 'UNKNOWN_ACTION') {
+      anomalies.push({ code: action, rawLineNo, actionRaw, tradeCategoryRaw, sideRaw, statusRaw });
+      continue;
+    }
+
+    const tradeDateRaw = readCell(fields, colMap.tradeDate !== undefined ? colMap.tradeDate : colMap.settlementDate);
+    const tradeTimeRaw = readCell(fields, colMap.tradeTime);
+    const { date: tradeDate, time: tradeTime } = parseDateAndTime(tradeDateRaw, tradeTimeRaw);
+    if (!tradeDate) {
+      anomalies.push({ code: 'INVALID_DATE', rawLineNo, raw: tradeDateRaw });
+      continue;
+    }
+
+    const { date: settlementDate } = parseDateAndTime(readCell(fields, colMap.settlementDate), '');
+    const { date: fxBasisDate } = parseDateAndTime(readCell(fields, colMap.fxBasisDate), '');
+    const symbolRaw = readCell(fields, colMap.symbol);
+    if (isMissingCell(symbolRaw)) {
+      anomalies.push({ code: 'MISSING_REQUIRED_VALUE', rawLineNo, field: 'symbol' });
+      continue;
+    }
+    const symbol = String(symbolRaw).trim().toUpperCase();
+    const symbolName = String(readCell(fields, colMap.symbolName) || '').trim();
+    const accountRaw = readCell(fields, colMap.account);
+    const account = isMissingCell(accountRaw) ? '未指定' : String(accountRaw).trim();
+
+    const qtyRes = parseDecimalToScaledBigInt(readCell(fields, colMap.qty));
+    const priceRes = parseDecimalToScaledBigInt(readCell(fields, colMap.price));
+    if (qtyRes.status !== 'OK' || priceRes.status !== 'OK' || qtyRes.value <= 0n || priceRes.value < 0n) {
+      anomalies.push({
+        code: qtyRes.status === 'MISSING' || priceRes.status === 'MISSING' ? 'MISSING_REQUIRED_VALUE' : 'INVALID_NUMERIC_VALUE',
+        rawLineNo,
+        qtyRaw: readCell(fields, colMap.qty),
+        priceRaw: readCell(fields, colMap.price),
+      });
+      continue;
+    }
+
+    const currencyRaw = readCell(fields, colMap.currency);
+    const currency = isMissingCell(currencyRaw) ? 'JPY' : String(currencyRaw).trim().toUpperCase();
+    let fxScaled = SCALE;
+    if (currency !== 'JPY') {
+      const fxRes = parseDecimalToScaledBigInt(readCell(fields, colMap.fxRate));
+      if (fxRes.status !== 'OK' || fxRes.value <= 0n) {
+        anomalies.push({ code: 'MISSING_FX_RATE', rawLineNo, currency, fxRaw: readCell(fields, colMap.fxRate) });
+        continue;
+      }
+      fxScaled = fxRes.value;
+      const settlementMethod = String(readCell(fields, colMap.settlementMethod) || '').trim();
+      const effectiveBasis = fxBasisDate || tradeDate;
+      if ((/外貨/.test(settlementMethod) || fxBasisDate) && settlementDate && effectiveBasis !== settlementDate) {
+        auditWarnings.push({
+          code: 'FX_BASIS_DATE_DRIFT',
+          rawLineNo,
+          symbol,
+          currency,
+          tradeDate,
+          settlementDate,
+          fxBasisDate: effectiveBasis,
+        });
+      }
+    }
+
+    const refLotIdRaw = readCell(fields, colMap.refLotId);
+    const refLotId = isMissingCell(refLotIdRaw) ? null : String(refLotIdRaw).trim();
+    const { date: refOpenDate } = parseDateAndTime(readCell(fields, colMap.refOpenDate), '');
+    const refOpenPriceRaw = readCell(fields, colMap.refOpenPrice);
+    let refOpenPriceScaled = null;
+    if (!isMissingCell(refOpenPriceRaw)) {
+      const refPriceRes = parseDecimalToScaledBigInt(refOpenPriceRaw);
+      if (refPriceRes.status === 'OK') {
+        refOpenPriceScaled = refPriceRes.value;
+      } else {
+        auditWarnings.push({ code: 'INVALID_REF_OPEN_PRICE', rawLineNo, raw: refOpenPriceRaw });
+      }
+    }
+
+    const feeScaled = parseFeeScaled(fields, colMap, rawLineNo, auditWarnings);
+    const grossYen = (qtyRes.value * priceRes.value * fxScaled) / SCALE_CU;
+    const feeYen = (feeScaled * fxScaled) / SCALE_SQ;
+
+    if (!symbolAccounts.has(symbol)) symbolAccounts.set(symbol, new Set());
+    symbolAccounts.get(symbol).add(account);
+
+    rawEvents.push({
+      originalIdx: rawEvents.length,
+      rawLineNo,
+      tradeDate,
+      tradeTime,
+      settlementDate,
+      symbol,
+      symbolName,
+      account,
+      action,
+      qtyScaled: qtyRes.value,
+      priceScaled: priceRes.value,
+      currency,
+      fxScaled,
+      grossYen,
+      feeYen,
+      refLotId,
+      refOpenDate,
+      refOpenPriceScaled,
+    });
+  }
+
+  for (const [symbol, acctSet] of symbolAccounts.entries()) {
+    if (acctSet.size > 1) {
+      auditWarnings.push({
+        code: 'CROSS_ACCOUNT_SAME_SYMBOL',
+        symbol,
+        accounts: Array.from(acctSet).sort(),
+      });
+    }
+  }
+
+  // Detect descending CSV order and restore chronological intra-day sequence
+  let ascTransitions = 0;
+  let descTransitions = 0;
+  for (let i = 1; i < rawEvents.length; i++) {
+    if (rawEvents[i].tradeDate > rawEvents[i - 1].tradeDate) ascTransitions++;
+    else if (rawEvents[i].tradeDate < rawEvents[i - 1].tradeDate) descTransitions++;
+  }
+  const detectedDescendingOrder = descTransitions > ascTransitions;
+  const totalValid = rawEvents.length;
+  for (let i = 0; i < totalValid; i++) {
+    rawEvents[i].chronoSeq = detectedDescendingOrder ? totalValid - 1 - i : i;
+  }
+
+  rawEvents.sort((a, b) => {
+    if (a.tradeDate !== b.tradeDate) return a.tradeDate < b.tradeDate ? -1 : 1;
+    const pa = ACTION_PHASE_PRIORITY[a.action];
+    const pb = ACTION_PHASE_PRIORITY[b.action];
+    if (pa !== pb) return pa - pb;
     if (a.tradeTime && b.tradeTime && a.tradeTime !== b.tradeTime) {
       return a.tradeTime < b.tradeTime ? -1 : 1;
     }
-    return direction === 'DESCENDING'
-      ? b.rawRowIndex - a.rawRowIndex
-      : a.rawRowIndex - b.rawRowIndex;
+    return a.chronoSeq - b.chronoSeq;
   });
-  return sorted;
-}
-
-/**
- * 第2層(C): 信用返済の3段階優先建玉照合（建日+建単価完全一致 -> 片方一致 -> FIFO）
- */
-function selectMarginLotsForClose(lots, closeEv, auditLogs) {
-  const hasDate = Boolean(closeEv.refOpenDate);
-  const hasPrice = closeEv.refOpenPriceScaled !== null;
-  if (!hasDate && !hasPrice) {
-    return { orderedLots: lots, matchMode: 'FIFO' };
-  }
-  const exact = [];
-  const partial = [];
-  const rest = [];
-  for (const lot of lots) {
-    if (lot.remainingQtyScaled <= 0n) continue;
-    const dateOk = hasDate && lot.openDate === closeEv.refOpenDate;
-    const priceOk = hasPrice && lot.priceScaled === closeEv.refOpenPriceScaled;
-    if (hasDate && hasPrice) {
-      if (dateOk && priceOk) exact.push(lot);
-      else rest.push(lot);
-    } else if ((hasDate && dateOk) || (hasPrice && priceOk)) {
-      partial.push(lot);
-    } else {
-      rest.push(lot);
-    }
-  }
-  const primary = hasDate && hasPrice ? exact : partial;
-  const primaryQty = primary.reduce((acc, l) => acc + l.remainingQtyScaled, 0n);
-  if (primaryQty < closeEv.qtyScaled && rest.length > 0) {
-    auditLogs.push({
-      level: 'WARN',
-      code: 'LOT_MATCH_FALLBACK_FIFO',
-      rowIndex: closeEv.rawRowIndex,
-      message: `指定建玉(建日=${closeEv.refOpenDate || '-'}, 建単価=${closeEv.refOpenPriceRaw || '-'})の残数不足分をFIFOで補完消化しました`
-    });
-  }
-  return {
-    orderedLots: [...primary, ...rest],
-    matchMode: primary.length > 0 ? (hasDate && hasPrice ? 'EXACT_LOT' : 'PARTIAL_LOT') : 'FIFO_FALLBACK'
-  };
-}
-
-/**
- * エントリポイント: CSVバイト列（または文字列）から完全集計・監査レポートを生成
- */
-function processBrokerCsv(input) {
-  const auditLogs = [];
-  let text = '';
-  let encoding = 'string';
-
-  if (typeof input === 'string') {
-    text = input.charCodeAt(0) === 0xfeff ? input.slice(1) : input;
-    encoding = input.charCodeAt(0) === 0xfeff ? 'utf-8-bom' : 'utf-8';
-  } else {
-    const decoded = decodeCsvBytes(input);
-    text = decoded.text;
-    encoding = decoded.encoding;
-  }
-
-  const rows = parseRfc4180(text);
-  const { headerRowIndex, colMap } = detectHeaderRowIndex(rows);
-  if (headerRowIndex === -1) {
-    auditLogs.push({ level: 'ERROR', code: 'HEADER_NOT_FOUND', rowIndex: -1, message: '有効なヘッダ行を検出できませんでした' });
-    return { encoding, direction: 'UNKNOWN', headerRowIndex: -1, totalNetPnlYen: 0n, spotNetPnlYen: 0n, marginNetPnlYen: 0n, realizedTrades: [], spotPositions: {}, marginOpenLots: {}, auditLogs };
-  }
-
-  const events = [];
-  for (let r = headerRowIndex + 1; r < rows.length; r++) {
-    const row = rows[r];
-    const getCell = (k) => (colMap[k] !== undefined && colMap[k] < row.length ? row[colMap[k]] : '');
-
-    const rawStatus = getCell('status');
-    const rawAction = getCell('action');
-    if (/取消|訂正|cancel/i.test(rawStatus)) {
-      auditLogs.push({ level: 'QUARANTINE', code: 'CANCELLED_ROW', rowIndex: r, message: `取消・訂正ステータス行を隔離しました (${rawStatus})` });
-      continue;
-    }
-
-    const actionInfo = classifyAction(rawAction);
-    if (!actionInfo) {
-      auditLogs.push({ level: 'QUARANTINE', code: 'UNKNOWN_ACTION', rowIndex: r, message: `未対応の取引区分を隔離しました (${rawAction})` });
-      continue;
-    }
-    if (actionInfo.kind === 'CANCELLED') {
-      auditLogs.push({ level: 'QUARANTINE', code: 'CANCELLED_ROW', rowIndex: r, message: `取消・訂正行を隔離しました (${rawAction})` });
-      continue;
-    }
-
-    const tradeDate = normalizeDate(getCell('tradeDate'));
-    const symbol = String(getCell('symbol') || '').trim();
-    if (!tradeDate || !symbol || symbol === '--') {
-      auditLogs.push({ level: 'QUARANTINE', code: 'MISSING_REQUIRED_FIELD', rowIndex: r, message: `約定日または銘柄コード欠損のため隔離しました` });
-      continue;
-    }
-
-    const parsedQty = parseDecimalToScaledBigInt(getCell('qty'), SCALE_DIGITS);
-    const parsedPrice = parseDecimalToScaledBigInt(getCell('price'), SCALE_DIGITS);
-    if (!parsedQty || !parsedPrice || parsedQty.value <= 0n || parsedPrice.value < 0n) {
-      auditLogs.push({ level: 'QUARANTINE', code: 'INVALID_NUMERIC_CELL', rowIndex: r, message: `数量または単価が不正/欠損のため隔離しました (qty=${getCell('qty')}, price=${getCell('price')})` });
-      continue;
-    }
-
-    if (parsedQty.rounded) {
-      auditLogs.push({ level: 'WARN', code: 'PRECISION_ROUNDED', rowIndex: r, field: 'qty', message: `数量の小数第${SCALE_DIGITS + 1}位以降を対称四捨五入しました (${getCell('qty')})` });
-    }
-    if (parsedPrice.rounded) {
-      auditLogs.push({ level: 'WARN', code: 'PRECISION_ROUNDED', rowIndex: r, field: 'price', message: `単価の小数第${SCALE_DIGITS + 1}位以降を対称四捨五入しました (${getCell('price')})` });
-    }
-
-    const currency = (String(getCell('currency') || 'JPY').trim() || 'JPY').toUpperCase();
-    let fxRateScaled = RATE_SCALE; // JPYデフォルト = 1.00000000
-    const rawFx = getCell('fxRate');
-    if (currency !== 'JPY') {
-      const parsedFx = parseDecimalToScaledBigInt(rawFx, SCALE_DIGITS);
-      if (!parsedFx || parsedFx.value <= 0n) {
-        auditLogs.push({ level: 'QUARANTINE', code: 'MISSING_FX_RATE', rowIndex: r, message: `外貨建(${currency})の為替レートが欠損しているため隔離しました` });
-        continue;
-      }
-      if (parsedFx.rounded) {
-        auditLogs.push({ level: 'WARN', code: 'PRECISION_ROUNDED', rowIndex: r, field: 'fxRate', message: `為替レートの小数第${SCALE_DIGITS + 1}位以降を対称四捨五入しました (${rawFx})` });
-      }
-      fxRateScaled = parsedFx.value;
-    }
-
-    const rawFee = getCell('fee');
-    let feeYen = 0n;
-    if (rawFee && String(rawFee).trim() !== '--' && String(rawFee).trim() !== '-') {
-      const parsedFee = parseDecimalToScaledBigInt(rawFee, SCALE_DIGITS);
-      if (parsedFee && parsedFee.value > 0n) {
-        if (parsedFee.rounded) {
-          auditLogs.push({ level: 'WARN', code: 'PRECISION_ROUNDED', rowIndex: r, field: 'fee', message: `手数料の小数第${SCALE_DIGITS + 1}位以降を対称四捨五入しました (${rawFee})` });
-        }
-        feeYen = currency === 'JPY'
-          ? divFloor(parsedFee.value, SCALE)
-          : convertFeeToYenFloor(parsedFee.value, fxRateScaled);
-      }
-    }
-
-    const refOpenDate = normalizeDate(getCell('refOpenDate'));
-    const refOpenPriceRaw = String(getCell('refOpenPrice') || '').trim();
-    const parsedRefPrice = refOpenPriceRaw ? parseDecimalToScaledBigInt(refOpenPriceRaw, SCALE_DIGITS) : null;
-
-    events.push({
-      rawRowIndex: r,
-      tradeDate,
-      tradeTime: normalizeTime(getCell('tradeTime')),
-      account: (String(getCell('account') || '特定').trim() || '特定'),
-      symbol,
-      kind: actionInfo.kind,
-      side: actionInfo.side || null,
-      qtyScaled: parsedQty.value,
-      priceScaled: parsedPrice.value,
-      currency,
-      fxRateScaled,
-      feeYen,
-      refOpenDate,
-      refOpenPriceRaw,
-      refOpenPriceScaled: parsedRefPrice ? parsedRefPrice.value : null
-    });
-  }
-
-  const direction = detectCsvOrderDirection(events, auditLogs);
-  const ordered = normalizeEventOrder(events, direction);
 
   const spotPools = new Map();
-  const marginBooks = new Map();
+  const marginLots = new Map();
   const realizedTrades = [];
-  let spotNetPnlYen = 0n;
-  let marginNetPnlYen = 0n;
-  let lotSeq = 0;
+  let totalRealizedPnlYen = 0n;
+  let totalFeesYen = 0n;
+  let nextSyntheticLotSeq = 1;
 
-  for (const ev of ordered) {
-    const posKey = `${ev.account}::${ev.symbol}`;
+  for (const ev of rawEvents) {
+    const poolKey = `${ev.account}::${ev.symbol}`;
+    totalFeesYen += ev.feeYen;
 
-    if (ev.kind === 'SPOT_BUY') {
-      const pool = spotPools.get(posKey) || { account: ev.account, symbol: ev.symbol, qtyScaled: 0n, costYen: 0n };
-      const grossYen = convertToYenFloor(ev.priceScaled, ev.qtyScaled, ev.fxRateScaled);
+    if (ev.action === 'SPOT_BUY') {
+      let pool = spotPools.get(poolKey);
+      if (!pool) {
+        pool = { account: ev.account, symbol: ev.symbol, qtyScaled: 0n, costYen: 0n };
+        spotPools.set(poolKey, pool);
+      }
       pool.qtyScaled += ev.qtyScaled;
-      pool.costYen += grossYen + ev.feeYen;
-      spotPools.set(posKey, pool);
-    } else if (ev.kind === 'SPOT_SELL') {
-      const pool = spotPools.get(posKey);
+      pool.costYen += ev.grossYen + ev.feeYen;
+    } else if (ev.action === 'SPOT_SELL') {
+      const pool = spotPools.get(poolKey);
       if (!pool || pool.qtyScaled < ev.qtyScaled) {
-        auditLogs.push({ level: 'QUARANTINE', code: 'INSUFFICIENT_SPOT_POSITION', rowIndex: ev.rawRowIndex, message: `現物保有数不足のため売却計算を隔離しました (${posKey})` });
+        anomalies.push({
+          code: 'INSUFFICIENT_SPOT_POSITION',
+          rawLineNo: ev.rawLineNo,
+          symbol: ev.symbol,
+          account: ev.account,
+          requestedQtyScaled: ev.qtyScaled,
+          availableQtyScaled: pool ? pool.qtyScaled : 0n,
+        });
         continue;
       }
-      const proceedsYen = convertToYenFloor(ev.priceScaled, ev.qtyScaled, ev.fxRateScaled);
-      const allocatedCostYen = ev.qtyScaled === pool.qtyScaled
-        ? pool.costYen
-        : divFloor(pool.costYen * ev.qtyScaled, pool.qtyScaled);
-      pool.qtyScaled -= ev.qtyScaled;
-      pool.costYen -= allocatedCostYen;
 
-      // 非負確定整数円同士の減算のみで損益算出（負数除算なし）
-      const netPnlYen = proceedsYen - allocatedCostYen - ev.feeYen;
-      spotNetPnlYen += netPnlYen;
+      let costBasisYen;
+      if (ev.qtyScaled === pool.qtyScaled) {
+        costBasisYen = pool.costYen;
+      } else if (costBasisMode === COST_BASIS_MODE.STATUTORY_CEIL_UNIT) {
+        const avgUnitCostYen = divCeilPos(pool.costYen * SCALE, pool.qtyScaled);
+        const rawCostBasis = divFloorPos(avgUnitCostYen * ev.qtyScaled, SCALE);
+        if (rawCostBasis > pool.costYen) {
+          costBasisYen = pool.costYen;
+          auditWarnings.push({ code: 'STATUTORY_COST_CLAMPED', rawLineNo: ev.rawLineNo, symbol: ev.symbol });
+        } else {
+          costBasisYen = rawCostBasis;
+        }
+      } else {
+        costBasisYen = divFloorPos(pool.costYen * ev.qtyScaled, pool.qtyScaled);
+      }
+
+      pool.qtyScaled -= ev.qtyScaled;
+      pool.costYen -= costBasisYen;
+      const realizedPnlYen = ev.grossYen - ev.feeYen - costBasisYen;
+      totalRealizedPnlYen += realizedPnlYen;
       realizedTrades.push({
+        type: 'SPOT',
+        rawLineNo: ev.rawLineNo,
         tradeDate: ev.tradeDate,
         account: ev.account,
         symbol: ev.symbol,
-        type: 'SPOT_SELL',
         qtyScaled: ev.qtyScaled,
-        proceedsYen,
-        costYen: allocatedCostYen,
+        grossYen: ev.grossYen,
+        costBasisYen,
         feeYen: ev.feeYen,
-        netPnlYen,
-        matchMode: 'TOTAL_AVG'
+        realizedPnlYen,
       });
-    } else if (ev.kind === 'MARGIN_OPEN') {
-      const bookKey = `${posKey}::${ev.side}`;
-      const lots = marginBooks.get(bookKey) || [];
-      const openGrossYen = convertToYenFloor(ev.priceScaled, ev.qtyScaled, ev.fxRateScaled);
-      lots.push({
-        lotId: ++lotSeq,
+    } else if (ev.action === 'MARGIN_OPEN_LONG' || ev.action === 'MARGIN_OPEN_SHORT') {
+      const side = ev.action === 'MARGIN_OPEN_LONG' ? 'LONG' : 'SHORT';
+      const lotKey = `${poolKey}::${side}`;
+      if (!marginLots.has(lotKey)) marginLots.set(lotKey, []);
+      marginLots.get(lotKey).push({
+        lotId: ev.refLotId || `SYNTH-${nextSyntheticLotSeq++}`,
         openDate: ev.tradeDate,
-        openTime: ev.tradeTime,
-        side: ev.side,
-        currency: ev.currency,
-        priceScaled: ev.priceScaled,
-        openFxRateScaled: ev.fxRateScaled,
-        initialQtyScaled: ev.qtyScaled,
+        openPriceScaled: ev.priceScaled,
+        chronoSeq: ev.chronoSeq,
         remainingQtyScaled: ev.qtyScaled,
-        remainingGrossYen: openGrossYen,
-        remainingFeeYen: ev.feeYen
+        remainingGrossYen: ev.grossYen,
+        remainingOpenFeeYen: ev.feeYen,
       });
-      marginBooks.set(bookKey, lots);
-    } else if (ev.kind === 'MARGIN_CLOSE') {
-      const bookKey = `${posKey}::${ev.side}`;
-      const lots = marginBooks.get(bookKey) || [];
-      const { orderedLots, matchMode } = selectMarginLotsForClose(lots, ev, auditLogs);
+    } else if (ev.action === 'MARGIN_CLOSE_LONG' || ev.action === 'MARGIN_CLOSE_SHORT') {
+      const side = ev.action === 'MARGIN_CLOSE_LONG' ? 'LONG' : 'SHORT';
+      const lotKey = `${poolKey}::${side}`;
+      const lots = marginLots.get(lotKey) || [];
 
-      const totalCloseGrossYen = convertToYenFloor(ev.priceScaled, ev.qtyScaled, ev.fxRateScaled);
-      let closeRemainingQty = ev.qtyScaled;
-      let closeRemainingGrossYen = totalCloseGrossYen;
-      let closeRemainingFeeYen = ev.feeYen;
+      // 3-stage priority lot ordering: (1) refLotId -> (2) refOpenDate/refOpenPrice -> (3) FIFO
+      const activeLots = lots.filter((l) => l.remainingQtyScaled > 0n);
+      const priorityScore = (lot) => {
+        if (ev.refLotId && lot.lotId === ev.refLotId) return 1;
+        const dateOk = ev.refOpenDate && lot.openDate === ev.refOpenDate;
+        const priceOk = ev.refOpenPriceScaled !== null && lot.openPriceScaled === ev.refOpenPriceScaled;
+        if (ev.refOpenDate && ev.refOpenPriceScaled !== null && dateOk && priceOk) return 2;
+        if ((ev.refOpenDate && !ev.refOpenPriceScaled && dateOk) || (!ev.refOpenDate && ev.refOpenPriceScaled !== null && priceOk)) return 2;
+        return 3;
+      };
+      activeLots.sort((a, b) => {
+        const sa = priorityScore(a);
+        const sb = priorityScore(b);
+        if (sa !== sb) return sa - sb;
+        if (a.openDate !== b.openDate) return a.openDate < b.openDate ? -1 : 1;
+        return a.chronoSeq - b.chronoSeq;
+      });
 
-      for (const lot of orderedLots) {
-        if (closeRemainingQty <= 0n) break;
-        if (lot.remainingQtyScaled <= 0n) continue;
+      // Phase 1: Build match plan and isolate unmatched quantity before any monetary allocation
+      const plan = [];
+      let needQty = ev.qtyScaled;
+      let matchedTotalQty = 0n;
+      for (const lot of activeLots) {
+        if (needQty <= 0n) break;
+        const consumeQty = lot.remainingQtyScaled < needQty ? lot.remainingQtyScaled : needQty;
+        plan.push({ lot, consumeQty });
+        needQty -= consumeQty;
+        matchedTotalQty += consumeQty;
+      }
 
-        const consumeQty = closeRemainingQty < lot.remainingQtyScaled ? closeRemainingQty : lot.remainingQtyScaled;
+      if (needQty > 0n) {
+        anomalies.push({
+          code: 'INSUFFICIENT_MARGIN_LOT',
+          rawLineNo: ev.rawLineNo,
+          symbol: ev.symbol,
+          account: ev.account,
+          side,
+          requestedQtyScaled: ev.qtyScaled,
+          matchedQtyScaled: matchedTotalQty,
+          unmatchedQtyScaled: needQty,
+        });
+      }
+      if (matchedTotalQty === 0n) continue;
 
-        // 返済側確定整数円の按分（全消化時は残額一致）
-        const closeGrossAllocYen = consumeQty === closeRemainingQty
-          ? closeRemainingGrossYen
-          : divFloor(totalCloseGrossYen * consumeQty, ev.qtyScaled);
-        const closeFeeAllocYen = consumeQty === closeRemainingQty
-          ? closeRemainingFeeYen
-          : divFloor(ev.feeYen * consumeQty, ev.qtyScaled);
+      const matchedCloseGrossYen = needQty === 0n
+        ? ev.grossYen
+        : divFloorPos(ev.grossYen * matchedTotalQty, ev.qtyScaled);
+      const matchedCloseFeeYen = needQty === 0n
+        ? ev.feeYen
+        : divFloorPos(ev.feeYen * matchedTotalQty, ev.qtyScaled);
 
-        // 新規建側確定整数円の按分（全消化時は残額一致）
-        const openGrossAllocYen = consumeQty === lot.remainingQtyScaled
+      // Phase 2: Exact residual allocation across matched plan (zero duplication, zero drift)
+      let remPlanQty = matchedTotalQty;
+      let remCloseGross = matchedCloseGrossYen;
+      let remCloseFee = matchedCloseFeeYen;
+
+      for (const { lot, consumeQty } of plan) {
+        const isLastInPlan = consumeQty === remPlanQty;
+        const allocCloseGrossYen = isLastInPlan
+          ? remCloseGross
+          : divFloorPos(remCloseGross * consumeQty, remPlanQty);
+        const allocCloseFeeYen = isLastInPlan
+          ? remCloseFee
+          : divFloorPos(remCloseFee * consumeQty, remPlanQty);
+        remPlanQty -= consumeQty;
+        remCloseGross -= allocCloseGrossYen;
+        remCloseFee -= allocCloseFeeYen;
+
+        const isFullLot = consumeQty === lot.remainingQtyScaled;
+        const allocOpenGrossYen = isFullLot
           ? lot.remainingGrossYen
-          : divFloor(lot.remainingGrossYen * consumeQty, lot.remainingQtyScaled);
-        const openFeeAllocYen = consumeQty === lot.remainingQtyScaled
-          ? lot.remainingFeeYen
-          : divFloor(lot.remainingFeeYen * consumeQty, lot.remainingQtyScaled);
+          : divFloorPos(lot.remainingGrossYen * consumeQty, lot.remainingQtyScaled);
+        const allocOpenFeeYen = isFullLot
+          ? lot.remainingOpenFeeYen
+          : divFloorPos(lot.remainingOpenFeeYen * consumeQty, lot.remainingQtyScaled);
 
         lot.remainingQtyScaled -= consumeQty;
-        lot.remainingGrossYen -= openGrossAllocYen;
-        lot.remainingFeeYen -= openFeeAllocYen;
+        lot.remainingGrossYen -= allocOpenGrossYen;
+        lot.remainingOpenFeeYen -= allocOpenFeeYen;
 
-        closeRemainingQty -= consumeQty;
-        closeRemainingGrossYen -= closeGrossAllocYen;
-        closeRemainingFeeYen -= closeFeeAllocYen;
-
-        if (lot.currency !== 'JPY' && lot.openFxRateScaled !== ev.fxRateScaled) {
-          auditLogs.push({
-            level: 'INFO',
-            code: 'FX_CROSS_RATE_DIFF',
-            rowIndex: ev.rawRowIndex,
-            message: `外貨建信用(${ev.symbol})の建日レートと返済日レート差異を円貨確定額差分で厳密反映しました`
-          });
-        }
-
-        // 確定整数円同士の減算でロング・ショート損益を厳密計算（負数除算ゼロ）
-        const grossPnlYen = ev.side === 'LONG'
-          ? (closeGrossAllocYen - openGrossAllocYen)
-          : (openGrossAllocYen - closeGrossAllocYen);
-        const netPnlYen = grossPnlYen - openFeeAllocYen - closeFeeAllocYen;
-        marginNetPnlYen += netPnlYen;
+        const rawDiff = side === 'LONG'
+          ? allocCloseGrossYen - allocOpenGrossYen
+          : allocOpenGrossYen - allocCloseGrossYen;
+        const realizedPnlYen = rawDiff - allocOpenFeeYen - allocCloseFeeYen;
+        totalRealizedPnlYen += realizedPnlYen;
 
         realizedTrades.push({
+          type: side === 'LONG' ? 'MARGIN_LONG' : 'MARGIN_SHORT',
+          rawLineNo: ev.rawLineNo,
           tradeDate: ev.tradeDate,
           account: ev.account,
           symbol: ev.symbol,
-          type: ev.side === 'LONG' ? 'MARGIN_CLOSE_LONG' : 'MARGIN_CLOSE_SHORT',
+          lotId: lot.lotId,
           qtyScaled: consumeQty,
-          openGrossYen: openGrossAllocYen,
-          closeGrossYen: closeGrossAllocYen,
-          feeYen: openFeeAllocYen + closeFeeAllocYen,
-          netPnlYen,
-          matchMode,
-          matchedOpenDate: lot.openDate
+          openGrossYen: allocOpenGrossYen,
+          closeGrossYen: allocCloseGrossYen,
+          openFeeYen: allocOpenFeeYen,
+          closeFeeYen: allocCloseFeeYen,
+          realizedPnlYen,
         });
       }
-
-      if (closeRemainingQty > 0n) {
-        auditLogs.push({
-          level: 'QUARANTINE',
-          code: 'UNMATCHED_MARGIN_CLOSE',
-          rowIndex: ev.rawRowIndex,
-          message: `オープン建玉不足のため未充当返済数量(${closeRemainingQty.toString()} scaled)を隔離しました (${bookKey})`
-        });
-      }
-      // 残高0のロットを掃除
-      marginBooks.set(bookKey, lots.filter((l) => l.remainingQtyScaled > 0n));
     }
   }
 
-  const spotPositions = {};
-  for (const [k, v] of spotPools.entries()) {
-    if (v.qtyScaled > 0n) spotPositions[k] = v;
+  let openSpotPositions = 0;
+  for (const p of spotPools.values()) {
+    if (p.qtyScaled > 0n) openSpotPositions++;
   }
-  const marginOpenLots = {};
-  for (const [k, v] of marginBooks.entries()) {
-    if (v.length > 0) marginOpenLots[k] = v;
+  let openMarginLots = 0;
+  for (const list of marginLots.values()) {
+    for (const lot of list) {
+      if (lot.remainingQtyScaled > 0n) openMarginLots++;
+    }
   }
 
   return {
-    encoding,
-    direction,
-    headerRowIndex,
-    processedEventCount: ordered.length,
-    totalNetPnlYen: spotNetPnlYen + marginNetPnlYen,
-    spotNetPnlYen,
-    marginNetPnlYen,
+    meta: {
+      detectedEncoding: decoded.encoding,
+      replacementCount: decoded.replacementCount,
+      headerRowIndex,
+      headerRawLineNo,
+      colMap,
+      costBasisMode,
+      detectedDescendingOrder,
+      totalDataRows: rows.length - (headerRowIndex + 1),
+      processedValidRows: rawEvents.length,
+      isolatedRows: anomalies.length,
+      openSpotPositions,
+      openMarginLots,
+    },
+    summary: {
+      totalRealizedPnlYen,
+      totalFeesYen,
+      realizedTradeCount: realizedTrades.length,
+    },
     realizedTrades,
-    spotPositions,
-    marginOpenLots,
-    auditLogs
+    anomalies,
+    auditWarnings,
   };
 }
 // === TRADELENS_CORE_END ===
+```
 
-// ブラウザUIバインド（外部通信なし）
-if (typeof document !== 'undefined') {
-  const dropZone = document.getElementById('dropZone');
-  const fileInput = document.getElementById('fileInput');
-  const output = document.getElementById('output');
-  const kpiGrid = document.getElementById('kpiGrid');
-  const pnlTbody = document.querySelector('#pnlTable tbody');
-  const auditOut = document.getElementById('auditOut');
+### 2.2 外部通信ゼロ・単一HTMLローカル実行ラッパ（`tradelens-local.html`）
 
-  const formatScaled = (val) => {
-    const neg = val < 0n ? '-' : '';
-    const abs = val < 0n ? -val : val;
-    const i = abs / SCALE;
-    const f = (abs % SCALE).toString().padStart(SCALE_DIGITS, '0').replace(/0+$/, '');
-    return f ? `${neg}${i}.${f}` : `${neg}${i}`;
-  };
+CSP（`default-src 'none'`）で一切の外部通信をブラウザレベルで遮断した上で、上記 `tradelens-core.mjs` と同一フォルダ（または `<script type="module">` 内へインライン展開）で即座に手元CSVを検証できます。
 
-  const handleFile = async (file) => {
-    const buf = await file.arrayBuffer();
-    const t0 = performance.now();
-    const res = processBrokerCsv(new Uint8Array(buf));
-    const ms = (performance.now() - t0).toFixed(2);
+```html
+<!-- === TRADELENS_HTML_START === -->
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+  <meta charset="UTF-8" />
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'unsafe-inline';" />
+  <title>TradeLens Local CSV Verifier (Offline)</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 900px; margin: 24px auto; padding: 0 16px; line-height: 1.6; }
+    .box { border: 2px dashed #64748b; padding: 20px; border-radius: 8px; margin-bottom: 16px; }
+    pre { background: #0f172a; color: #e2e8f0; padding: 14px; border-radius: 6px; overflow-x: auto; font-size: 13px; }
+  </style>
+</head>
+<body>
+  <h1>TradeLens ローカル完結 CSV 検算器（外部通信ゼロ）</h1>
+  <div class="box">
+    <label>証券約定履歴CSV（CP932 / UTF-8 BOM対応）: <input id="csvFile" type="file" accept=".csv,text/csv" /></label>
+    <label style="margin-left:12px;">
+      原価計算方式:
+      <select id="mode">
+        <option value="STATUTORY_CEIL_UNIT">特定口座標準（施行令118条・1株平均切上げ）</option>
+        <option value="EXACT_PRORATA_FLOOR">簿価比例按分（円未満切捨）</option>
+      </select>
+    </label>
+  </div>
+  <pre id="out">CSVファイルを選択すると、ブラウザのメモリ内のみで解析・検算します。</pre>
+  <script type="module">
+    import { runBacktestEngine } from './tradelens-core.mjs';
+    const fileEl = document.getElementById('csvFile');
+    const modeEl = document.getElementById('mode');
+    const outEl = document.getElementById('out');
+    let lastBytes = null;
 
-    output.style.display = 'block';
-    kpiGrid.innerHTML = [
-      ['文字コード / 並び順', `${res.encoding} / ${res.direction}`],
-      ['合計実現純損益', `${res.totalNetPnlYen.toLocaleString()} 円`],
-      ['現物 / 信用純損益', `${res.spotNetPnlYen.toLocaleString()} / ${res.marginNetPnlYen.toLocaleString()} 円`],
-      ['処理イベント / 時間', `${res.processedEventCount}件 (${ms} ms)`]
-    ].map(([l, v]) => `<div class="kpi"><div class="kpi-label">${l}</div><div class="kpi-val">${v}</div></div>`).join('');
+    function render() {
+      if (!lastBytes) return;
+      const res = runBacktestEngine(lastBytes, { costBasisMode: modeEl.value });
+      outEl.textContent = JSON.stringify(res, (_, v) => typeof v === 'bigint' ? v.toString() : v, 2);
+    }
 
-    pnlTbody.innerHTML = res.realizedTrades.slice(0, 200).map((t) => {
-      const cls = t.netPnlYen >= 0n ? 'pos' : 'neg';
-      return `<tr><td>${t.tradeDate}</td><td>${t.account}</td><td>${t.symbol}</td><td>${t.type}</td><td class="num">${formatScaled(t.qtyScaled)}</td><td class="num ${cls}">${t.netPnlYen.toLocaleString()}</td><td>${t.matchMode}</td></tr>`;
-    }).join('');
-
-    auditOut.textContent = res.auditLogs.length
-      ? res.auditLogs.map((a) => `[${a.level}] row=${a.rowIndex} ${a.code}: ${a.message}`).join('\n')
-      : '異常行・警告なし（0件）';
-  };
-
-  dropZone.addEventListener('click', () => fileInput.click());
-  fileInput.addEventListener('change', (e) => e.target.files[0] && handleFile(e.target.files[0]));
-  dropZone.addEventListener('dragover', (e) => { e.preventDefault(); });
-  dropZone.addEventListener('drop', (e) => {
-    e.preventDefault();
-    if (e.dataTransfer.files[0]) handleFile(e.dataTransfer.files[0]);
-  });
-}
-</script>
+    fileEl.addEventListener('change', async (e) => {
+      const f = e.target.files && e.target.files[0];
+      if (!f) return;
+      lastBytes = new Uint8Array(await f.arrayBuffer());
+      render();
+    });
+    modeEl.addEventListener('change', render);
+  </script>
 </body>
 </html>
+<!-- === TRADELENS_HTML_END === -->
 ```
 
 ---
 
-## 3. Node.js 実機検証・10,000行ベンチマーク実測ログ
+## 3. 実機再現テスト＆10,000行混在ベンチマーク検証
 
-本記事の単一HTMLブロックから `TRADELENS_CORE_START` 〜 `TRADELENS_CORE_END` を自動抽出し、Node.js 上で以下の8スイート（全件1円単位厳密一致アサーション＋10,000行CSVスループット計測）を実機検証した結果です。
+### 3.1 記事単体から再現できる検証ハーネス（`verify_tradelens.mjs`）
 
-1. **TEST 1**: CP932実バイト列＋UTF-8 BOM混在＋前置メタ行スキップ＋RFC4180クォート内カンマ/改行/二重引用符パース
-2. **TEST 2**: 現物取引（同日分割買付＋複数日またぎ部分売却＋全株売却＋手数料控除）の総平均法1円厳密一致
-3. **TEST 3**: 証券標準「日付降順CSV」における同一日複数信用新規建（@1,000円 / @1,200円 / @1,400円）＋同日信用日計り返済＋複数日部分返済＋空売り返済の時系列復元＆1円厳密一致
-4. **TEST 4**: 信用返済の建日・建単価指定優先照合（非FIFO指定建玉消化）＋未指定FIFOフォールバック＋建玉不足隔離ログ
-5. **TEST 5**: 外貨建（USD）現物＆信用（ロング・ショート負損益）における建日/返済日の異為替レート（150.25円→155.75円、150.00円→160.00円等）円貨確定値損益1円厳密一致
-6. **TEST 6**: BigInt正負対称丸め（`divFloor` / `divSymTruncZero` / `divSymHalfAwayFromZero`）境界テスト＋8桁精度無損失保持＆9桁超過四捨五入・監査警告発行
-7. **TEST 7**: `"--"` 欠損セル・取消/訂正行の自動隔離監査ログ出力
-8. **TEST 8**: 10,000行規模CSV（現物・信用・外貨・降順混在）の実測スループット・メモリ使用量ベンチマーク
+以下のスクリプトを保存して `node verify_tradelens.mjs <本記事.mdのパス>` を実行するだけで、記事本文中のコードブロックからコアエンジンとHTMLを自動抽出し、**TEST 1〜TEST 8（1円単位厳密一致＋10,000行混在ベンチマーク）** を外部パッケージゼロで再現できます。
+
+```js
+import fs from 'node:fs';
+import path from 'node:path';
+import assert from 'node:assert/strict';
+import { performance } from 'node:perf_hooks';
+
+const mdPath = process.argv[2] || path.resolve(process.cwd(), 'articles/tradelens-local-csv-backtest-architecture.md');
+const mdText = fs.readFileSync(mdPath, 'utf8');
+
+function extractBetween(text, startMarker, endMarker) {
+  const s = text.indexOf(startMarker);
+  const e = text.indexOf(endMarker);
+  assert.ok(s !== -1 && e !== -1 && e > s, `Marker not found: ${startMarker}`);
+  return text.slice(s, e + endMarker.length);
+}
+
+const coreSource = extractBetween(mdText, '// === TRADELENS_CORE_START ===', '// === TRADELENS_CORE_END ===');
+const htmlSource = extractBetween(mdText, '<!-- === TRADELENS_HTML_START === -->', '<!-- === TRADELENS_HTML_END === -->');
+
+const coreUrl = 'data:text/javascript;base64,' + Buffer.from(coreSource, 'utf8').toString('base64');
+const { runBacktestEngine, COST_BASIS_MODE, SCALE } = await import(coreUrl);
+
+// Zero-dependency deterministic CP932 (Windows-31J) encoder built from Node ICU TextDecoder('shift_jis')
+function buildCp932Encoder() {
+  const dec = new TextDecoder('shift_jis', { fatal: false });
+  const map = new Map();
+  const leadRanges = [[0x81, 0x9f], [0xe0, 0xfc]];
+  const buf2 = new Uint8Array(2);
+  for (const [ls, le] of leadRanges) {
+    for (let b1 = ls; b1 <= le; b1++) {
+      for (let b2 = 0x40; b2 <= 0xfc; b2++) {
+        if (b2 === 0x7f) continue;
+        buf2[0] = b1;
+        buf2[1] = b2;
+        const ch = dec.decode(buf2);
+        if (ch.length === 1 && ch !== '\uFFFD' && !map.has(ch)) {
+          map.set(ch, [b1, b2]);
+        }
+      }
+    }
+  }
+  const buf1 = new Uint8Array(1);
+  for (let b = 0xa1; b <= 0xdf; b++) {
+    buf1[0] = b;
+    const ch = dec.decode(buf1);
+    if (ch.length === 1 && !map.has(ch)) map.set(ch, [b]);
+  }
+  return function encodeCp932(str) {
+    const out = [];
+    for (const ch of str) {
+      const code = ch.charCodeAt(0);
+      if (code < 0x80) {
+        out.push(code);
+      } else {
+        const pair = map.get(ch);
+        if (!pair) throw new Error(`Unencodable CP932 char: ${ch}`);
+        for (const byte of pair) out.push(byte);
+      }
+    }
+    return new Uint8Array(out);
+  };
+}
+
+const encodeCp932 = buildCp932Encoder();
+
+// TEST 1: CP932 raw bytes + UTF-8 BOM + Pre-header skip + RFC4180 multiline quoted CSV
+{
+  const toyotaBytes = encodeCp932('トヨタ①');
+  assert.deepEqual(Array.from(toyotaBytes), [0x83, 0x67, 0x83, 0x88, 0x83, 0x5e, 0x87, 0x40], 'CP932 byte check');
+
+  const csv1 = [
+    '約定履歴一覧',
+    '抽出期間,"2026/01/01 - 2026/12/31"',
+    '',
+    '約定日,銘柄コード,銘柄名,口座,取引,約定数量,約定単価,手数料/諸経費等',
+    '2026/01/10,7203,"トヨタ自動車, ""国内①""\n本社",特定,株式現物買,100,2500,110',
+    '2026/01/20,7203,"トヨタ自動車, ""国内①""\n本社",特定,株式現物売,100,2700,110',
+  ].join('\r\n');
+
+  const cp932Res = runBacktestEngine(encodeCp932(csv1));
+  assert.equal(cp932Res.meta.detectedEncoding, 'cp932');
+  assert.equal(cp932Res.meta.headerRowIndex, 2);
+  assert.equal(cp932Res.meta.headerRawLineNo, 4);
+  assert.equal(cp932Res.summary.totalRealizedPnlYen, 19780n);
+
+  const utf8Body = Buffer.from(csv1, 'utf8');
+  const bomBytes = new Uint8Array(3 + utf8Body.length);
+  bomBytes.set([0xef, 0xbb, 0xbf], 0);
+  bomBytes.set(utf8Body, 3);
+  const bomRes = runBacktestEngine(bomBytes);
+  assert.equal(bomRes.meta.detectedEncoding, 'utf-8-bom');
+  assert.equal(bomRes.summary.totalRealizedPnlYen, 19780n);
+  console.log('[PASS] TEST 1: CP932実バイト列・UTF-8 BOM・前置メタ行スキップ・RFC4180多行クォート (PnL=19,780円)');
+}
+
+// TEST 2: Header collision defense + Rakuten 2-column split + Multi-fee double-count guard
+{
+  const csv2a = [
+    '建約定日,建単価,約定日,約定単価,銘柄コード,口座区分,取引区分,売買区分,数量,手数料,消費税,金利,貸株料',
+    '--,--,2026/02/01,1000,9984,特定,信用新規,買付,200,100,10,0,0',
+    '2026/02/01,1000,2026/02/10,1150,9984,特定,信用返済,売付,200,100,10,350,0',
+  ].join('\n');
+  const res2a = runBacktestEngine(csv2a);
+  assert.equal(res2a.meta.colMap.refOpenDate, 0);
+  assert.equal(res2a.meta.colMap.refOpenPrice, 1);
+  assert.equal(res2a.meta.colMap.tradeDate, 2);
+  assert.equal(res2a.meta.colMap.price, 3);
+  assert.equal(res2a.anomalies.length, 0);
+  assert.equal(res2a.auditWarnings.length, 0);
+  assert.equal(res2a.summary.totalRealizedPnlYen, 29430n);
+
+  const csv2b = [
+    '約定日,銘柄コード,口座,取引区分,売買区分,数量,約定単価,手数料(税込),手数料,消費税,金利,貸株料',
+    '2026/02/01,9984,特定,信用新規,売付,100,2000,110,100,10,0,0',
+    '2026/02/05,9984,特定,信用返済,買付,100,1800,110,100,10,0,240',
+  ].join('\n');
+  const res2b = runBacktestEngine(csv2b);
+  assert.equal(res2b.summary.totalRealizedPnlYen, 19540n);
+  assert.ok(res2b.auditWarnings.some((w) => w.code === 'FEE_DOUBLE_COUNT_GUARDED'));
+  console.log('[PASS] TEST 2: 列誤認排他防御・楽天2列結合・諸経費二重加算防止 (Long=29,430円 / Short=19,540円)');
+}
+
+// TEST 3: Statutory moving average (所得税法施行令第118条) vs Prorata floor
+{
+  const csv3 = [
+    '約定日,銘柄コード,口座,取引,数量,約定単価,手数料',
+    '2026/03/01,6758,特定,現物買,100,1000,110',
+    '2026/03/01,6758,特定,現物買,200,1050,220',
+    '2026/03/01,6758,特定,現物売,100,1200,110',
+    '2026/03/15,6758,特定,現物売,200,1100,220',
+  ].join('\n');
+
+  const statRes = runBacktestEngine(csv3, { costBasisMode: COST_BASIS_MODE.STATUTORY_CEIL_UNIT });
+  assert.equal(statRes.realizedTrades[0].costBasisYen, 103500n);
+  assert.equal(statRes.realizedTrades[0].realizedPnlYen, 16390n);
+  assert.equal(statRes.realizedTrades[1].costBasisYen, 206830n);
+  assert.equal(statRes.realizedTrades[1].realizedPnlYen, 12950n);
+  assert.equal(statRes.summary.totalRealizedPnlYen, 29340n);
+
+  const floorRes = runBacktestEngine(csv3, { costBasisMode: COST_BASIS_MODE.EXACT_PRORATA_FLOOR });
+  assert.equal(floorRes.realizedTrades[0].costBasisYen, 103443n);
+  assert.equal(floorRes.realizedTrades[0].realizedPnlYen, 16447n);
+  assert.equal(floorRes.summary.totalRealizedPnlYen, 29340n);
+  console.log('[PASS] TEST 3: 法定総平均法（施行令118条切上げ: 103,500円）vs 按分切捨（103,443円）・通算損益完全一致 (29,340円)');
+}
+
+// TEST 4: Margin multi-lot spanning partial close + Short close + Insufficient margin lot guard
+{
+  const csv4a = [
+    '約定日,銘柄コード,口座,取引,数量,約定単価,手数料,建玉番号,建約定日,建単価',
+    '2026/04/01,8035,特定,信用新規買,100,1000,100,LOT-A,--,--',
+    '2026/04/02,8035,特定,信用新規買,200,1100,200,LOT-B,--,--',
+    '2026/04/05,8035,特定,信用返済売,50,1200,50,LOT-B,--,--',
+    '2026/04/06,8035,特定,信用返済売,150,1250,150,--,--,--',
+    '2026/04/10,8035,特定,信用新規売,100,1300,100,LOT-S1,--,--',
+    '2026/04/12,8035,特定,信用返済買,60,1200,60,--,2026/04/10,1300',
+  ].join('\n');
+  const res4a = runBacktestEngine(csv4a);
+  assert.equal(res4a.realizedTrades.length, 4);
+  assert.equal(res4a.realizedTrades[0].realizedPnlYen, 4900n);
+  assert.equal(res4a.realizedTrades[1].realizedPnlYen, 24800n);
+  assert.equal(res4a.realizedTrades[2].realizedPnlYen, 7400n);
+  assert.equal(res4a.realizedTrades[3].realizedPnlYen, 5880n);
+  assert.equal(res4a.summary.totalRealizedPnlYen, 42980n);
+  assert.equal(res4a.meta.openMarginLots, 2);
+
+  const csv4b = [
+    '約定日,銘柄コード,口座,取引,数量,約定単価,手数料',
+    '2026/04/01,8035,特定,信用新規買,100,1000,100',
+    '2026/04/02,8035,特定,信用返済売,300,1200,300',
+  ].join('\n');
+  const res4b = runBacktestEngine(csv4b);
+  assert.equal(res4b.summary.totalRealizedPnlYen, 19800n);
+  assert.equal(res4b.anomalies.length, 1);
+  assert.equal(res4b.anomalies[0].code, 'INSUFFICIENT_MARGIN_LOT');
+  assert.equal(res4b.anomalies[0].unmatchedQtyScaled, 200n * SCALE);
+  console.log('[PASS] TEST 4: 信用複数ロット部分返済・空売り・3段階照合 (42,980円) ＋ 建玉不足時金額重複ゼロ防御 (19,800円)');
+}
+
+// TEST 5: Descending CSV chronological restoration
+{
+  const csv5 = [
+    '約定日,銘柄コード,口座,取引,数量,約定単価,手数料',
+    '2026/03/15,6758,特定,現物売,200,1100,220',
+    '2026/03/01,6758,特定,現物売,100,1200,110',
+    '2026/03/01,6758,特定,現物買,200,1050,220',
+    '2026/03/01,6758,特定,現物買,100,1000,110',
+  ].join('\n');
+  const res5 = runBacktestEngine(csv5);
+  assert.equal(res5.meta.detectedDescendingOrder, true);
+  assert.equal(res5.summary.totalRealizedPnlYen, 29340n);
+  console.log('[PASS] TEST 5: 降順CSV順序復元＆同日買付先合算一致 (PnL=29,340円)');
+}
+
+// TEST 6: Anomalies, Cross-account boundary, and USD FX basis date drift
+{
+  const csv6 = [
+    '約定日,受渡日,為替基準日,決済方法,銘柄コード,口座,取引,数量,約定単価,手数料,通貨,為替レート,状態',
+    '2026/05/01,2026/05/05,2026/05/01,外貨決済,AAPL,特定,現物買,10,150.25,5,USD,150.50,約定済',
+    '2026/05/10,2026/05/14,2026/05/10,外貨決済,AAPL,特定,現物売,10,160.00,5,USD,155.00,約定済',
+    '2026/05/11,2026/05/15,2026/05/11,外貨決済,AAPL,特定,現物買,5,162.00,0,USD,--,約定済',
+    '2026/05/12,2026/05/14,--,円貨決済,7203,特定,現物買,100,2500,100,JPY,1,約定済',
+    '2026/05/13,2026/05/15,--,円貨決済,7203,一般,現物買,100,2600,100,JPY,1,約定済',
+    '2026/05/14,2026/05/16,--,円貨決済,7203,特定,現物売,--,2700,100,JPY,1,約定済',
+    '2026/05/15,2026/05/17,--,円貨決済,7203,特定,現物売,100,2700,100,JPY,1,取消済',
+    '2026/05/16,2026/05/18,--,円貨決済,7203,特定,現渡,100,2700,0,JPY,1,約定済',
+  ].join('\n');
+  const res6 = runBacktestEngine(csv6);
+  assert.equal(res6.summary.totalRealizedPnlYen, 20347n);
+  const anomCodes = res6.anomalies.map((a) => a.code).sort();
+  assert.deepEqual(anomCodes, ['CANCEL_OR_CORRECTION', 'MISSING_FX_RATE', 'MISSING_REQUIRED_VALUE', 'UNSUPPORTED_PHYSICAL_DELIVERY']);
+  assert.equal(res6.auditWarnings.filter((w) => w.code === 'FX_BASIS_DATE_DRIFT').length, 2);
+  assert.equal(res6.auditWarnings.filter((w) => w.code === 'CROSS_ACCOUNT_SAME_SYMBOL').length, 1);
+  console.log('[PASS] TEST 6: 欠損/取消/現渡隔離・特定一般横断検知・米国株USD為替基準日ズレ監査 (AAPL PnL=20,347円)');
+}
+
+// TEST 7: Zero external network static audit
+{
+  const combined = coreSource + '\n' + htmlSource;
+  assert.equal(/\b(fetch|XMLHttpRequest|WebSocket|EventSource|sendBeacon)\b/.test(combined), false);
+  assert.equal(/https?:\/\//i.test(combined), false);
+  console.log('[PASS] TEST 7: 外部通信API・外部CDN参照ゼロ静的監査');
+}
+
+// TEST 8: 10,000-row mixed benchmark (Spot + Margin Long/Partial/Short + Foreign USD + Descending + Anomalies)
+{
+  const header = '約定日,受渡日,為替基準日,決済方法,銘柄コード,口座区分,取引区分,売買区分,数量,約定単価,手数料,消費税,金利,貸株料,通貨,為替レート,状態';
+  const ascRows = [];
+  const baseMs = Date.UTC(2024, 0, 1);
+  const fmt = (ms) => {
+    const d = new Date(ms);
+    return `${d.getUTCFullYear()}/${String(d.getUTCMonth() + 1).padStart(2, '0')}/${String(d.getUTCDate()).padStart(2, '0')}`;
+  };
+
+  for (let b = 0; b < 1000; b++) {
+    const td = fmt(baseMs + b * 86400000);
+    const sd = fmt(baseMs + (b + 2) * 86400000);
+    ascRows.push(`${td},${sd},--,円貨決済,7203,特定,現物,買付,100,2000,100,10,0,0,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},--,円貨決済,7203,特定,現物,売付,100,2100,100,10,0,0,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},--,円貨決済,9984,特定,信用新規,買付,200,1000,100,10,0,0,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},--,円貨決済,9984,特定,信用返済,売付,100,1100,50,5,100,0,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},--,円貨決済,9984,特定,信用返済,売付,100,1150,50,5,120,0,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},--,円貨決済,6758,特定,信用新規,売付,100,1500,100,10,0,0,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},--,円貨決済,6758,特定,信用返済,買付,100,1400,100,10,0,150,JPY,1,約定済`);
+    ascRows.push(`${td},${sd},${td},外貨決済,AAPL,特定,現物,買付,10,150.00,2.00,0,0,0,USD,150.25,約定済`);
+    ascRows.push(`${td},${sd},${td},外貨決済,AAPL,特定,現物,売付,10,155.00,2.00,0,0,0,USD,152.75,約定済`);
+    if (b % 2 === 0) {
+      ascRows.push(`${td},${sd},--,円貨決済,7203,特定,現物,売付,100,2100,100,10,0,0,JPY,1,取消済`);
+    } else {
+      ascRows.push(`${td},${sd},--,円貨決済,7203,特定,現物,売付,--,2100,100,10,0,0,JPY,1,約定済`);
+    }
+  }
+
+  // Reverse into descending order (10,000 data rows)
+  const descCsv = ['約定履歴（10,000行混在ベンチマーク）', header, ...ascRows.reverse()].join('\n');
+  const csvBytes = Buffer.from(descCsv, 'utf8');
+
+  const memBefore = process.memoryUsage().heapUsed;
+  const t0 = performance.now();
+  const benchRes = runBacktestEngine(csvBytes);
+  const elapsedMs = performance.now() - t0;
+  const memAfter = process.memoryUsage().heapUsed;
+
+  assert.equal(benchRes.meta.totalDataRows, 10000);
+  assert.equal(benchRes.meta.detectedDescendingOrder, true);
+  assert.equal(benchRes.meta.processedValidRows, 9000);
+  assert.equal(benchRes.meta.isolatedRows, 1000);
+  assert.equal(benchRes.meta.openSpotPositions, 0);
+  assert.equal(benchRes.meta.openMarginLots, 0);
+  assert.equal(benchRes.auditWarnings.filter((w) => w.code === 'FX_BASIS_DATE_DRIFT').length, 2000);
+  assert.equal(benchRes.summary.totalRealizedPnlYen, 54752000n);
+
+  const rowsPerSec = Math.round(10000 / (elapsedMs / 1000));
+  const heapUsedMb = (memAfter / (1024 * 1024)).toFixed(2);
+  const heapDeltaMb = ((memAfter - memBefore) / (1024 * 1024)).toFixed(2);
+  console.log(
+    `[PASS] TEST 8: 10,000行混在ベンチマーク（現物JPY 2,000＋信用JPY 5,000＋外貨USD 2,000＋隔離1,000・降順）\n` +
+    `       PnL=54,752,000円(1円厳密一致) | elapsed=${elapsedMs.toFixed(2)}ms | throughput=${rowsPerSec.toLocaleString('en-US')} rows/sec | heapUsed=${heapUsedMb}MB (delta=${heapDeltaMb}MB) | node=${process.version}`
+  );
+}
+console.log('ALL 8 TESTS PASSED (EXIT=0)');
+```
+
+### 3.2 検証条件の内訳（TEST 8：10,000行混在データ）
+
+| 内訳カテゴリ | 行数 | 検証内容 |
+|---|---|---|
+| 国内現物（SBI／楽天形式・JPY） | 2,000行 | 買付＋売却、手数料＋消費税合算、施行令118条総平均法 |
+| 国内信用（ロング部分返済＋空売り・JPY） | 5,000行 | 新規買建→50%部分返済×2回（金利控除）、新規売建→買埋返済（貸株料控除） |
+| 米国株外貨決済（USD） | 2,000行 | 適用為替レート乗算・円未満切捨・`FX_BASIS_DATE_DRIFT` 監査2,000件検知 |
+| 異常・取消隔離行 | 1,000行 | `取消済` 500行＋数量 `"--"` 500行の自動隔離（損益計算へ一切混入させない） |
+| **合計（降順CSV入力）** | **10,000行** | 降順復元後の通算実現損益が理論期待値 **54,752,000円** と1円単位一致 |
+
+### 3.3 Node.js 実機検証ログ（一次実測値）
 
 ```text
-Node.js: v24.20.0 | Platform: linux x64
-Static Check: Offline HTML zero-network guard PASS
-TEST 1 PASS: CP932実バイト列 + UTF-8 BOM + 前置メタ行スキップ + RFC4180パース
-TEST 2 PASS: 現物総平均法（同日分割買付 + 部分売却 + 全売却残額一致 = 99,100円）
-TEST 3 PASS: 降順CSV自動判定 + 同日複数建玉/日計り順序復元 + 空売り（104,100円完全一致）
-TEST 4 PASS: 信用建玉指定優先照合（EXACT_LOT） + FIFOフォールバック + 不足建玉隔離
-TEST 5 PASS: 外貨建(USD)現物・信用(異レートロング/ショート負損益) 1円厳密一致
-TEST 6 PASS: 8桁無損失 + 9桁超過対称四捨五入警告 + BigInt正負丸め対称性
-TEST 7 PASS: "--"欠損セル・取消/訂正行の隔離監査ログ出力（4件隔離・正常行9,800円）
-TEST 8 PASS: 10,000行CSVベンチマーク | 処理時間: 80.35 ms | スループット: 124,452 rows/sec | heapUsed: 20.89 MB (delta: 13.23 MB) | 実現損益合計: 49,000,000円 (1円誤差ゼロ)
-ALL 8 SUITES PASSED (EXIT=0)
+[PASS] TEST 1: CP932実バイト列・UTF-8 BOM・前置メタ行スキップ・RFC4180多行クォート (PnL=19,780円)
+[PASS] TEST 2: 列誤認排他防御・楽天2列結合・諸経費二重加算防止 (Long=29,430円 / Short=19,540円)
+[PASS] TEST 3: 法定総平均法（施行令118条切上げ: 103,500円）vs 按分切捨（103,443円）・通算損益完全一致 (29,340円)
+[PASS] TEST 4: 信用複数ロット部分返済・空売り・3段階照合 (42,980円) ＋ 建玉不足時金額重複ゼロ防御 (19,800円)
+[PASS] TEST 5: 降順CSV順序復元＆同日買付先合算一致 (PnL=29,340円)
+[PASS] TEST 6: 欠損/取消/現渡隔離・特定一般横断検知・米国株USD為替基準日ズレ監査 (AAPL PnL=20,347円)
+[PASS] TEST 7: 外部通信API・外部CDN参照ゼロ静的監査
+[PASS] TEST 8: 10,000行混在ベンチマーク（現物JPY 2,000＋信用JPY 5,000＋外貨USD 2,000＋隔離1,000・降順）
+       PnL=54,752,000円(1円厳密一致) | elapsed=188.61ms | throughput=53,019 rows/sec | heapUsed=31.78MB (delta=21.16MB) | node=v24.20.0
+ALL 8 TESTS PASSED (EXIT=0)
 ```
 
 ---
 
-## 4. 次のアクション：30秒無料診断と TradeLens Pro による業務自動化ROI
+## 4. 次のアクション：無料診断から実務運用（TradeLens Pro）への2段階ステップ
 
-### ステップ1：まずは手元の証券CSVを30秒で無料診断する
-実際にローカル環境へコードを組む前に、お手元のSBI証券・楽天証券CSVにCP932文字化け・異常行・Excel浮動小数点誤差が含まれていないか、以下の完全オフライン無料ツールで確認できます。
+### ステップ1：まずは手元の証券CSVを30秒で無料診断する（登録不要・ローカル完結）
 
-- **文字コード・構文の30秒無料診断**: [CSV Encoding Diagnostics（外部通信ゼロ）](https://dev-automation-portfolio.pages.dev/csv_encoding_diagnostics.html)
-- **ブラウザ集計デモを試す**: [TradeLens Interactive Demo（外部通信ゼロ）](https://dev-automation-portfolio.pages.dev/demo_tradelens.html)
+ご自身のSBI証券・楽天証券CSVに文字化け、前置メタ行、Excel浮動小数点誤差、欠損セルが潜んでいないか、ブラウザ完結の無料ツールで即座にチェックできます。入力データは端末メモリ内のみで処理され、外部サーバーへ送信されません。
 
-### ステップ2：記事内OSSコア vs TradeLens Pro（2,980円・買い切り）機能境界とROI
+* **[証券CSV 文字コード・構造 30秒無料診断ツール](https://dev-automation-portfolio.pages.dev/csv_encoding_diagnostics.html)**：CP932／UTF-8 BOM判別、前置メタ行の位置、クォート崩れや `"--"` 欠損行を30秒で可視化
+* **[TradeLens ローカル集計デモ（ブラウザ完結）](https://dev-automation-portfolio.pages.dev/demo_tradelens.html)**：手元のCSVをドラッグ＆ドロップし、整数円演算による損益集計フローをそのまま体感
 
-本記事で公開したOSSコアは「単一CSVファイルの検証・計算ロジック理解」に最適です。一方、複数年にまたがる売買検証や、SBI・楽天など複数証券口座を合算した確定申告突合・マイクロ法人の決算補助資料作成を毎月・毎年手作業で行う場合、CSV結合・銘柄別パフォーマンス集計・証跡整形だけで年間十数時間以上の工数が発生します。
+### ステップ2：記事内OSSコアと TradeLens Pro（買い切り 2,980円）の機能境界とROI比較
 
-| 機能・運用領域 | 記事内 OSS コア（無料） | TradeLens Pro（2,980円・買い切り） |
-| :--- | :--- | :--- |
-| CP932 / UTF-8 BOM自動判別・BigInt整数円演算 | 対応（単一ファイル） | 対応（複数ファイル一括ドラッグ＆ドロップ） |
-| 複数年・複数口座（SBI＋楽天等）の自動名寄せ統合 | 手動マージが必要 | **自動統合・重複約定行の自動デデュプリケーション** |
-| 銘柄別プロフィットファクター（PF）・最大ドローダウン（DD）分析 | 未搭載 | **自動算出・エクイティカーブ／月次ヒートマップ可視化** |
-| 確定申告・法人決算突合用の監査ログCSV／サマリー出力 | 画面テキスト表示のみ | **税理士共有・証跡保管向け整形済みCSV／監査レポート一括出力** |
-| 想定工数削減ROI（時給3,000円換算） | 自作・保守工数が必要 | 年間10〜15時間の集計・突合作業を数分へ短縮（初回利用で回収水準） |
+本記事で公開したOSSコアは「単一CSVの厳密な整数円計算エンジン」の学習・自社検証に最適です。一方、複数年度・複数証券口座を横断した実務分析や確定申告前の突合監査までを一気に自動化したい場合、買い切り版 **TradeLens Pro（2,980円・追加月額課金なし）** との機能境界は以下の通りです。
 
-**TradeLens Pro（2,980円・買い切り・完全オフライン動作）の即時入手先**
-- [BOOTH で TradeLens Pro を入手する（2,980円）](https://pepesoft.booth.pm/items/9356809)
-- [note で TradeLens Pro を入手する（2,980円）](https://note.com/real_alpaca3176/n/n01cb041edbe5)
+| 比較項目 | 本記事内 OSS コア（無料） | TradeLens Pro（買い切り 2,980円） |
+|---|---|---|
+| CP932／UTF-8 BOM 自動判別・RFC4180パース | 対応 | 対応（複数CSV一括ドロップ＋重複約定自動排除） |
+| SBI／楽天 現物・信用 整数円演算（施行令118条準拠） | 対応（単一ファイル単位） | 対応（**複数年・複数口座一括統合**＋年度跨ぎ建玉引継ぎ） |
+| 銘柄別・戦略別パフォーマンス分析 | 集計JSONのみ | **銘柄別プロフィットファクター（PF）・最大ドローダウン（DD）・勝率・リスクリワード自動可視化** |
+| 確定申告・法人決算 突合用監査出力 | コンソール／簡易JSON | **異常行隔離レポート・口座横断アラート・為替基準日ズレ一覧をCSV/HTML帳票出力** |
+| 外部通信ゼロ（オフライン完全動作） | 対応 | 対応（ローカル単一アプリ完結・機密資産データの外部流出ゼロ） |
+| 想定工数削減（ROI目安） | 自作カスタマイズ・保守が必要 | 毎年のCSV整形・Excel手作業突合・銘柄別検証にかかる**年間十数時間の工数削減**（買い切り2,980円で初年度回収） |
+
+* **[BOOTH で TradeLens Pro（2,980円）を今すぐ入手する](https://pepesoft.booth.pm/items/9356809)**
+* **[note で TradeLens Pro（2,980円）の詳細確認・購入へ進む](https://note.com/real_alpaca3176/n/n01cb041edbe5)**
 
 ---
 
-## 5. 法規・コンプライアンスに関する免責事項
+## おわりに
 
-- 本記事および収録コード・関連ツールは、**過去の証券約定履歴CSVデータの文字コード正規化・数値集計・検証アルゴリズムに関する技術解説**を目的としています。
-- 金融商品取引法上の**投資助言・投資判断の推奨・特定銘柄の売買推奨・将来の利益保証**を一切行うものではありません。
-- 税理士法上の**税務代理・税務書類の作成・個別具体的な税務判断および確定申告代行**ではありません。特定口座年間取引報告書との差異確認や、一般口座・外貨建取引・信用取引に係る最終的な税務申告判断は、必ず所轄税務署・顧問税理士・ご利用の証券会社へご確認のうえ、ご自身の責任において実施してください。
+証券CSVの集計は「一見すると単純な四則演算」に見えますが、実戦投入すると **CP932実バイト・前置メタ行・列名の部分一致衝突・楽天2列分離・諸経費二重加算・施行令118条切上げ・信用複数ロット返済と建玉不足・外貨為替基準日ズレ** という8つの地雷が連鎖します。
+
+まずは本記事のテストハーネスと無料診断ツールで手元のCSV品質を確認し、複数年・複数口座の本格的な検証・確定申告突合を時短したい段階で TradeLens Pro を導入する構成が、開発者・専業投資家・マイクロ法人にとって最も低リスクかつ費用対効果の高い運用ルートです。
