@@ -12,7 +12,7 @@ topics:
   - fpga
   - rtl
 published: true
-price: 2980
+price: 2900
 chapters:
   - 01-architecture-setup
   - 02-verilator5-timing-dpi
