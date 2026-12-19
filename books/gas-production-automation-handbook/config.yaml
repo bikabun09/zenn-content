@@ -12,7 +12,7 @@ topics:
   - spreadsheet
   - javascript
   - automation
-published: false
+published: true
 price: 2400
 chapters:
   - 01-production-gas-architecture
