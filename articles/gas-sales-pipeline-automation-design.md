@@ -796,6 +796,10 @@ function benchmarkBatchVsSequential_(seqSheet, batchSheet, rowCount) {
   行数・1 チャンクあたりの処理時間・安全マージンから、6 分制限に収まるチャンクサイズと再開トリガー骨格をブラウザ上で生成できます。
   [GAS バッチ処理ジェネレーター（無料・外部通信なし）](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
 
+- **Zenn 本（全6章・第1〜2章無料公開／2,400円）**
+  本記事の排他・冪等・チャンク再開に加え、`PropertiesService` チェックポイント・サーキットブレーカー・指数バックオフ＆DLQ 安全リプレイ・`doPost` HMAC-SHA256 署名検証・サイレント障害監視＆復旧 Runbook までを Node.js 23/23 PASS の実測コード付きで 1 本の本番アーキテクチャとして体系化しています。
+  [GAS業務自動化実務ハンドブック（Zenn）](https://zenn.dev/bikabun06/books/gas-production-automation-handbook)
+
 - **実務テンプレート一式（BOOTH）**
   `RawDeals` / `Quarantine` / `MonthlySummary` / `InvoiceTemplate` / `InvoiceLedger` のシート構成・排他制御・端数処理・PDF 冪等発行を統合した導入テンプレートを公開しています。
   [GAS 売上・請求自動化パイプライン 実務テンプレート（BOOTH）](https://pepesoft.booth.pm/items/9356837)

@@ -247,8 +247,9 @@ function runIdempotentBatch(options) {
 
 - **無料ジェネレータ（通信ゼロ・単一HTML）**：[GAS 冪等バッチ＆LockService・エラー隔離 雛形ジェネレータ](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
 
-実務向けのGAS自動化設計メモやテンプレート構成をまとめて確認したい場合は、以下の記事・配布物も参考にしてください。
+実務向けのGAS自動化設計メモやテンプレート構成をまとめて確認したい場合は、以下の書籍・記事・配布物も参考にしてください。
 
+- **Zenn 本（全6章・第1〜2章無料公開／2,400円）**：[GAS業務自動化実務ハンドブック](https://zenn.dev/bikabun06/books/gas-production-automation-handbook)（6分制限突破・`LockService`・べき等キー・指数バックオフ＆DLQ・`doPost` Webhook署名検証・監視＆復旧Runbookを Node.js 23/23 PASS 実測コード付きで体系化）
 - **note 実践解説**：[スプレッドシート自動化・GAS運用設計メモ](https://note.com/real_alpaca3176/n/nf7fc2b345c18)
 - **BOOTH テンプレート配布**：[GAS業務自動化テンプレート集](https://pepesoft.booth.pm/items/9356837)
 
