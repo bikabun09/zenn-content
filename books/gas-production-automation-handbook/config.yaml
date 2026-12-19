@@ -1,11 +1,5 @@
 title: "GAS業務自動化実務ハンドブック"
-summary: >-
-  Google Apps Script（GAS）と Google スプレッドシートを用いた業務自動化を、
-  検証用スクリプトから本番運用に耐える設計へ引き上げるための実践ハンドブック。
-  6分実行上限・LockService 排他制御・べき等キーによる重複排除・
-  PropertiesService チェックポイント再開・指数バックオフとデッドレターキュー（DLQ）・
-  Webhook 署名検証・監視とアラート運用までを単一のアーキテクチャとして統合し、
-  Node.js ローカル単体テストで実測検証したコードとログをもとに解説する。
+summary: "GASとGoogleスプレッドシートの業務自動化を本番運用水準へ引き上げる実践ハンドブック。6分実行上限・LockService排他・べき等キー・チェックポイント再開・指数バックオフとDLQ・doPost Webhook署名検証・監視と復旧Runbookまで統合し、Node.js単体テスト23/23 PASSの実測コードとログで解説します。"
 topics:
   - gas
   - googleappsscript

@@ -1,10 +1,5 @@
 title: "Verilator 5 + UVM + cocotb 実務ハンドブック"
-summary: >-
-  高額な商用シミュレータのライセンス制約から解放され、高速かつ再現性の高い
-  RTL 検証環境を構築するための実践ハンドブック。Verilator 5（5.020 実機検証済み）の
-  --timing / --binary・2-state 境界と X 対策・DPI-C Golden Model・FST 波形とビルド高速化から、
-  cocotb + pytest による制約ランダム検証・GitHub Actions CI 構築、軽量 UVM クラス設計、
-  Verilator 対応 SVA サブセットと機能カバレッジまで、実測ログと動くコードで徹底解説する。
+summary: "Verilator 5（5.020実機検証済み）で高速かつ再現性の高いRTL検証環境を構築する実践ハンドブック。--timing・DPI-C・FST波形とビルド高速化から、cocotb+pytest制約ランダム検証、GitHub Actions CI、軽量UVMクラス設計、対応SVAサブセットとカバレッジまで実測ログと動くコードで解説します。"
 topics:
   - verilator
   - systemverilog
