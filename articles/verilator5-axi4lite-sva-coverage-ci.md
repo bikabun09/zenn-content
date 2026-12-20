@@ -335,9 +335,9 @@ jobs:
 1. **まずは自分の SVA コードを 30 秒で静的診断（無料・外部通信ゼロ）**
    Verilator 5.020 非対応行の検出、等価 SystemVerilog コード自動生成、`coverage_gate.py` コマンド生成、稟議用 ROI 試算コピーまでブラウザ内で完結します。
    → **[SVA 静的診断 & LCOV CI 試算ツールを開く](https://dev-automation-portfolio.pages.dev/sva_coverage_checker?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**
-2. **Verilator 5 + UVM + cocotb 検証を体系的に学ぶ（Zenn 有料本・2,980円）**
+2. **Verilator 5 + UVM + cocotb 検証を体系的に学ぶ（Zenn 有料本・2,900円）**
    AXI4-Lite/APB3 検証設計、スコアボード実装、負論理テスト設計、CI 運用ノウハウを 1 冊にまとめています。
-   → **[Zenn 有料本『Verilator 5 + UVM + cocotb 実務ハンドブック』（2,980円）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**
+   → **[Zenn 有料本『Verilator 5 + UVM + cocotb 実務ハンドブック』（2,900円）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**
 3. **検証済みリポジトリ一式をチーム CI へ即導入（個人 4,980円 / 法人商用・無制限 CI ランナー 19,800円・$99/$249）**
    - 国内経費・領収書対応（BOOTH）: **[Verilator 5 CI Verification Framework（BOOTH）](https://pepesoft.booth.pm/items/9356855?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**
    - グローバル法人研究開発費・英語 LP（Gumroad $99 Solo / $249 Corporate）: **[Verilator 5 CI Framework — Enterprise Pack (EN)](https://dev-automation-portfolio.pages.dev/verilator_ci_framework_en?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**

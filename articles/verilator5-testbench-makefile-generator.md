@@ -3,7 +3,7 @@ title: "Verilator 5の--binaryとMakefileを自動生成する無料ツールと
 emoji: "⚡"
 type: "tech"
 topics: ["verilator", "systemverilog", "fpga", "rtl", "makefile"]
-published: true
+published: false
 ---
 
 ## はじめに
