@@ -20,5 +20,3 @@ Verilator 5 / UVM / cocotb による RTL 検証自動化、Google Apps Script（
 - **OSS スターター（MIT）**: https://github.com/bikabun09/verilator5-ci-lite
 - **BOOTH ショップ**: https://pepesoft.booth.pm/
 - **note**: https://note.com/real_alpaca3176
-
-**Async spot support (cap: 2 slots):** Verilator 5 CI setup & RTL audit sprint — [Gumroad $299](https://bikabun.gumroad.com/l/qgnhky) / [BOOTH ¥39,800](https://pepesoft.booth.pm/items/9463780)

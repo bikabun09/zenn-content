@@ -972,7 +972,7 @@ Heap Used            : 27.06 MB
 
 即時ダウンロード・導入は以下から選択できます（BOOTH / note ともに同一の買い切り版・2,980円です）。
 
-* **BOOTH で TradeLens Pro（2,980円）を入手する** → https://pepesoft.booth.pm/items/9356809
+* **BOOTH で TradeLens Pro（2,980円）を入手する** → https://pepesoft.booth.pm/items/9237423?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_pro_jp
 * **note で TradeLens Pro（2,980円）を入手する** → https://note.com/real_alpaca3176/n/n01cb041edbe5
 
 ---
