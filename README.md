@@ -6,12 +6,13 @@ Verilator 5 / UVM / cocotb による RTL 検証自動化、Google Apps Script（
 
 | カテゴリ | プロダクト | 形式 / 価格 | リンク |
 | :--- | :--- | :--- | :--- |
-| **RTL 検証（日本語）** | **Verilator 5 + UVM + cocotb 実務ハンドブック** | Zenn Book（¥2,900） | [Zenn で読む](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook) |
-| **GAS 自動化（日本語）** | **GAS 業務自動化実務ハンドブック**（LockService / べき等 / DLQ / Webhook） | Zenn Book（¥2,400） | [Zenn で読む](https://zenn.dev/bikabun06/books/gas-production-automation-handbook) |
-| **RTL 検証（配布キット）** | **Verilator 5 検証スターターキット** | BOOTH ZIP 配布 | [BOOTH で見る](https://pepesoft.booth.pm/items/9356855) |
-| **GAS 自動化（テンプレ）** | **GAS 営業・業務自動化テンプレート** | BOOTH ZIP 配布 | [BOOTH で見る](https://pepesoft.booth.pm/items/9356837) |
-| **ローカル分析ツール** | **TradeLens Pro**（SBI / 楽天 CSV ローカル検証） | BOOTH ZIP 配布 | [BOOTH で見る](https://pepesoft.booth.pm/items/9237423) |
-| **RTL 検証（英語 Pro）** | **All-in-One Verilator / AXI4 / SVA Pro Bundle** | Gumroad（$199 Solo / $499 Corp） | [Gumroad](https://bikabun.gumroad.com/l/egoafz?utm_source=github&utm_medium=zenn_readme&utm_campaign=all_in_one_bundle) / [LP](https://dev-automation-portfolio.pages.dev/rtl_verify_pro_en) |
+| **RTL 検証（日本語）** | **Verilator 5 + UVM + cocotb 実務ハンドブック** | Zenn Book（¥2,900） | [Zenn で読む](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=github&utm_medium=zenn_readme&utm_campaign=zenn_verilator_book) |
+| **GAS 自動化（日本語）** | **GAS 業務自動化実務ハンドブック**（LockService / べき等 / DLQ / Webhook） | Zenn Book（¥2,400） | [Zenn で読む](https://zenn.dev/bikabun06/books/gas-production-automation-handbook?utm_source=github&utm_medium=zenn_readme&utm_campaign=zenn_gas_book) |
+| **RTL 検証（スポット支援）** | **Verilator 5 CI 初期配線・重点 RTL 監査（先着 2 枠）** | BOOTH（¥39,800・5〜7 営業日目安） | [BOOTH で見る](https://pepesoft.booth.pm/items/9463780?utm_source=github&utm_medium=zenn_readme&utm_campaign=spot_audit_jp) |
+| **RTL 検証（配布キット）** | **Verilator 5 検証スターターキット** | BOOTH ZIP 配布 | [BOOTH で見る](https://pepesoft.booth.pm/items/9356855?utm_source=github&utm_medium=zenn_readme&utm_campaign=verilator_starter_jp) |
+| **GAS 自動化（テンプレ）** | **GAS 営業・業務自動化テンプレート** | BOOTH ZIP 配布 | [BOOTH で見る](https://pepesoft.booth.pm/items/9356837?utm_source=github&utm_medium=zenn_readme&utm_campaign=gas_sales_template_jp) |
+| **ローカル分析ツール** | **TradeLens Pro**（SBI / 楽天 CSV ローカル検証） | BOOTH ZIP 配布 | [BOOTH で見る](https://pepesoft.booth.pm/items/9237423?utm_source=github&utm_medium=zenn_readme&utm_campaign=tradelens_pro_jp) |
+| **RTL 検証（英語 Pro）** | **All-in-One Verilator / AXI4 / SVA Pro Bundle** | Gumroad（$199 Solo / $499 Corp） | [Gumroad](https://bikabun.gumroad.com/l/egoafz?utm_source=github&utm_medium=zenn_readme&utm_campaign=all_in_one_bundle) / [LP](https://dev-automation-portfolio.pages.dev/rtl_verify_pro_en?utm_source=github&utm_medium=zenn_readme&utm_campaign=rtl_verify_pro) |
 
 ## 無料ブラウザデモ・公開チャネル
 
