@@ -505,6 +505,7 @@ SUMMARY: 17/17 PASSED, 0 FAILED (9ms)
 
 本記事で扱った Webhook 署名検証・指数バックオフ・DLQ 設計に加えて、**6 分実行上限を突破する多段チェックポイント再開・サーキットブレーカー（A1〜A4）** や **構造化ログ・サイレント障害検知・アラートスロットリング・障害復旧 Runbook（A14〜A17）** までを一貫した実測コード付きでまとめた有料本を公開しています。
 
+- **まずは6分制限に収まるチャンク設計を試算（無料・外部通信なし）**：[GAS バッチ処理ジェネレーター](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)（行数・1チャンク所要時間・安全マージンから再開トリガー骨格をブラウザ内で生成）
 - **Zenn 本（¥2,400・全 6 章／第 1〜2 章無料公開）**：[GAS業務自動化実務ハンドブック](https://zenn.dev/bikabun06/books/gas-production-automation-handbook)
   - 第 1 章：本番 GAS アーキテクチャ設計（無料）
   - 第 2 章：`LockService` 排他制御・べき等キー設計パターン（無料）
@@ -512,5 +513,7 @@ SUMMARY: 17/17 PASSED, 0 FAILED (9ms)
   - 第 4 章：外部 API 障害に耐える指数バックオフと DLQ 設計
   - 第 5 章：`doPost` Webhook 受信制約・HMAC 署名検証・セキュリティ設計
   - 第 6 章：構造化ログ・サイレント障害検知・通知スロットリング・総合復旧 Runbook
+- **実務テンプレート一式（BOOTH）**：[GAS 売上・請求自動化パイプライン 実務テンプレート](https://pepesoft.booth.pm/items/9356837)（`RawDeals` / `Quarantine` / `MonthlySummary` / `InvoiceTemplate` / `InvoiceLedger` 構成・排他制御・PDF冪等発行）
+- **社内展開・運用チェックリスト解説（note）**：[スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド](https://note.com/real_alpaca3176/n/nf7fc2b345c18)
 
 まずは無料公開の第 1〜2 章で設計の全体像と排他・べき等基盤をご確認のうえ、本番運用へ展開する際のリファレンスとしてご活用ください。
