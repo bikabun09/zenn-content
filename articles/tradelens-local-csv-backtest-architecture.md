@@ -953,9 +953,9 @@ Heap Used            : 27.06 MB
 記事内のロジックをそのまま動かせる無料ブラウザツールを公開しています。**すべてローカルメモリ完結（外部送信ゼロ）** のため、手元のSBI・楽天証券CSVで「文字化け（CP932／BOM）」「Excelの浮動小数点誤差」「欠損・取消行」が潜んでいないかを 30 秒で無料診断できます。
 
 * **手元の証券CSVで文字化け・エンコーディング異常を30秒で無料診断する**
-  → [CSV Encoding Diagnostics（無料・ローカル完結）](https://dev-automation-portfolio.pages.dev/csv_encoding_diagnostics.html)
+  → [CSV Encoding Diagnostics（無料・ローカル完結）](https://dev-automation-portfolio.pages.dev/csv_encoding_diagnostics.html?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_arch)
 * **手元の証券CSVで浮動小数点誤差・総平均法集計を30秒で無料診断する**
-  → [TradeLens デモ版（無料・ローカル完結）](https://dev-automation-portfolio.pages.dev/demo_tradelens.html)
+  → [TradeLens デモ版（無料・ローカル完結）](https://dev-automation-portfolio.pages.dev/demo_tradelens.html?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_arch)
 
 ### Step 2：複数年・複数口座の確定申告突合と銘柄別分析を自動化する（TradeLens Pro）
 
@@ -973,7 +973,7 @@ Heap Used            : 27.06 MB
 即時ダウンロード・導入は以下から選択できます（BOOTH / note ともに同一の買い切り版・2,980円です）。
 
 * **BOOTH で TradeLens Pro（2,980円）を入手する** → https://pepesoft.booth.pm/items/9237423?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_pro_jp
-* **note で TradeLens Pro（2,980円）を入手する** → https://note.com/real_alpaca3176/n/n01cb041edbe5
+* **note で TradeLens Pro（2,980円）を入手する** → https://note.com/real_alpaca3176/n/n01cb041edbe5?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_arch
 
 ---
 

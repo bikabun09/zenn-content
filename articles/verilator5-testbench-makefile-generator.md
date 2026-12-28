@@ -18,7 +18,7 @@ Verilator 5 系では `--binary --timing` オプションにより、C++ の `ma
 
 この立ち上げ作業を毎回手書きする手間を省くため、**ブラウザ完結・外部通信ゼロ**で動作する無料ツールを作成・公開しました。
 
-- **無料ツール**: [SystemVerilog / Verilator 5 テストベンチ＆Makefile ジェネレータ](https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html)
+- **無料ツール**: [SystemVerilog / Verilator 5 テストベンチ＆Makefile ジェネレータ](https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=verilator_tb_gen)
 
 本記事では、ツールの特徴と、実機（`Verilator 5.020`）でビルド・実行を確認した Verilator 5 向けの最小テストベンチ＆Makefile 構成を解説します。
 
@@ -187,8 +187,8 @@ Verilator は 2 値シミュレータであるため、デフォルト設定の�
 
 より実践的なプロジェクトに向けて、Verilator + UVM ベースの再利用可能な検証環境テンプレート・ディレクトリ構成・実行スクリプトを一式で導入したい場合は、BOOTH にて検証キットを公開しています。また、開発背景や検証自動化の試行錯誤は note にもまとめています。
 
-- **無料ツール**: [SystemVerilog / Verilator 5 テストベンチ＆Makefile ジェネレータ](https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html)
-- **BOOTH（有料キット）**: [Verilator + UVM 検証キット](https://pepesoft.booth.pm/items/9356855)
-- **note（関連記事）**: [RTL検証環境構築・自動化の記録](https://note.com/real_alpaca3176/n/nb2a446b9ba4b)
+- **無料ツール**: [SystemVerilog / Verilator 5 テストベンチ＆Makefile ジェネレータ](https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=verilator_tb_gen)
+- **BOOTH（有料キット）**: [Verilator + UVM 検証キット](https://pepesoft.booth.pm/items/9356855?utm_source=zenn&utm_medium=article&utm_campaign=verilator_tb_gen)
+- **note（関連記事）**: [RTL検証環境構築・自動化の記録](https://note.com/real_alpaca3176/n/nb2a446b9ba4b?utm_source=zenn&utm_medium=article&utm_campaign=verilator_tb_gen)
 
 ※本記事のコードおよび生成ツールの出力は、検証立ち上げ支援を目的とした参考例です。ご利用の Verilator バージョン・コンパイラ環境に合わせて適宜調整のうえご活用ください。

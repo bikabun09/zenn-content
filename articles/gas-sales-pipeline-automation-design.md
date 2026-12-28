@@ -794,16 +794,16 @@ function benchmarkBatchVsSequential_(seqSheet, batchSheet, rowCount) {
 
 - **バッチ分割・トリガー設計の試算（無料ツール）**
   行数・1 チャンクあたりの処理時間・安全マージンから、6 分制限に収まるチャンクサイズと再開トリガー骨格をブラウザ上で生成できます。
-  [GAS バッチ処理ジェネレーター（無料・外部通信なし）](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
+  [GAS バッチ処理ジェネレーター（無料・外部通信なし）](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=gas_sales_pipeline)
 
 - **Zenn 本（全6章・第1〜2章無料公開／2,400円）**
   本記事の排他・冪等・チャンク再開に加え、`PropertiesService` チェックポイント・サーキットブレーカー・指数バックオフ＆DLQ 安全リプレイ・`doPost` HMAC-SHA256 署名検証・サイレント障害監視＆復旧 Runbook までを Node.js 23/23 PASS の実測コード付きで 1 本の本番アーキテクチャとして体系化しています。
-  [GAS業務自動化実務ハンドブック（Zenn）](https://zenn.dev/bikabun06/books/gas-production-automation-handbook)
+  [GAS業務自動化実務ハンドブック（Zenn）](https://zenn.dev/bikabun06/books/gas-production-automation-handbook?utm_source=zenn&utm_medium=article&utm_campaign=gas_sales_pipeline)
 
 - **実務テンプレート一式（BOOTH）**
   `RawDeals` / `Quarantine` / `MonthlySummary` / `InvoiceTemplate` / `InvoiceLedger` のシート構成・排他制御・端数処理・PDF 冪等発行を統合した導入テンプレートを公開しています。
-  [GAS 売上・請求自動化パイプライン 実務テンプレート（BOOTH）](https://pepesoft.booth.pm/items/9356837)
+  [GAS 売上・請求自動化パイプライン 実務テンプレート（BOOTH）](https://pepesoft.booth.pm/items/9356837?utm_source=zenn&utm_medium=article&utm_campaign=gas_sales_pipeline)
 
 - **運用設計・導入チェックリスト解説（note）**
   権限設計・エラー通知・月次締めオペレーションの分担など、社内展開時に躓きやすい運用面のポイントをまとめています。
-  [スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド（note）](https://note.com/real_alpaca3176/n/nf7fc2b345c18)
+  [スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド（note）](https://note.com/real_alpaca3176/n/nf7fc2b345c18?utm_source=zenn&utm_medium=article&utm_campaign=gas_sales_pipeline)

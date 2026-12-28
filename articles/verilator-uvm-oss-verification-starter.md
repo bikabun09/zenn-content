@@ -330,8 +330,8 @@ Verilator 5.020 は商用シミュレータの完全互換ではありません�
 本記事で紹介した Verilator 5 系のテストベンチ構成や Makefile を手元ですぐ試したい方、より実践的なテンプレートや背景設計までまとめて確認したい方向けに、関連ツールと解説を用意しています。
 
 - **無料ジェネレータツール（ブラウザ完結）**：SystemVerilog テストベンチ雛形と Verilator 5 用 Makefile をその場で生成できます。まずは最小構成の立ち上げにお試しください。
-  - [Verilator 5 テストベンチ＆Makefile ジェネレータ](https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html)
+  - [Verilator 5 テストベンチ＆Makefile ジェネレータ](https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=verilator_starter)
 - **実践テンプレート・コード集（BOOTH）**：本記事の設計方針をベースに、軽量検証ハーネス・チェック構成をまとめたダウンロード版教材・資材を公開しています。
-  - [BOOTH 配布ページはこちら](https://pepesoft.booth.pm/items/9356855)
+  - [BOOTH 配布ページはこちら](https://pepesoft.booth.pm/items/9356855?utm_source=zenn&utm_medium=article&utm_campaign=verilator_starter)
 - **設計背景・解説記事（note）**：OSS 検証環境を実務・個人開発でどう位置づけ、どのような手順で整備したかの詳細解説をまとめています。
-  - [note 解説記事を読む](https://note.com/real_alpaca3176/n/nb2a446b9ba4b)
+  - [note 解説記事を読む](https://note.com/real_alpaca3176/n/nb2a446b9ba4b?utm_source=zenn&utm_medium=article&utm_campaign=verilator_starter)

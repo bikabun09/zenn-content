@@ -16,7 +16,7 @@ Google Apps Script（GAS）でスプレッドシートを起点とした定時�
 
 設定を入力してそのままコピペ／ダウンロードできるブラウザ完結（外部通信ゼロ）の雛形ジェネレータも公開しています。
 
-- 無料ツール：[GAS 冪等バッチ＆LockService・エラー隔離 雛形ジェネレータ](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
+- 無料ツール：[GAS 冪等バッチ＆LockService・エラー隔離 雛形ジェネレータ](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=gas_idempotent)
 
 ## 設計の全体像（4つの防衛線）
 
@@ -245,13 +245,13 @@ function runIdempotentBatch(options) {
 
 シート名・列名・リトライ上限・処理プリセット（汎用／Webhook／メール送信／シート同期）に合わせてコードを自動生成できる無料ツールを公開しています。ブラウザ内のJavaScriptのみで完結し、入力値が外部へ送信されることはありません。
 
-- **無料ジェネレータ（通信ゼロ・単一HTML）**：[GAS 冪等バッチ＆LockService・エラー隔離 雛形ジェネレータ](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html)
+- **無料ジェネレータ（通信ゼロ・単一HTML）**：[GAS 冪等バッチ＆LockService・エラー隔離 雛形ジェネレータ](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=gas_idempotent)
 
 実務向けのGAS自動化設計メモやテンプレート構成をまとめて確認したい場合は、以下の書籍・記事・配布物も参考にしてください。
 
-- **Zenn 本（全6章・第1〜2章無料公開／2,400円）**：[GAS業務自動化実務ハンドブック](https://zenn.dev/bikabun06/books/gas-production-automation-handbook)（6分制限突破・`LockService`・べき等キー・指数バックオフ＆DLQ・`doPost` Webhook署名検証・監視＆復旧Runbookを Node.js 23/23 PASS 実測コード付きで体系化）
-- **note 実践解説**：[スプレッドシート自動化・GAS運用設計メモ](https://note.com/real_alpaca3176/n/nf7fc2b345c18)
-- **BOOTH テンプレート配布**：[GAS業務自動化テンプレート集](https://pepesoft.booth.pm/items/9356837)
+- **Zenn 本（全6章・第1〜2章無料公開／2,400円）**：[GAS業務自動化実務ハンドブック](https://zenn.dev/bikabun06/books/gas-production-automation-handbook?utm_source=zenn&utm_medium=article&utm_campaign=gas_idempotent)（6分制限突破・`LockService`・べき等キー・指数バックオフ＆DLQ・`doPost` Webhook署名検証・監視＆復旧Runbookを Node.js 23/23 PASS 実測コード付きで体系化）
+- **note 実践解説**：[スプレッドシート自動化・GAS運用設計メモ](https://note.com/real_alpaca3176/n/nf7fc2b345c18?utm_source=zenn&utm_medium=article&utm_campaign=gas_idempotent)
+- **BOOTH テンプレート配布**：[GAS業務自動化テンプレート集](https://pepesoft.booth.pm/items/9356837?utm_source=zenn&utm_medium=article&utm_campaign=gas_idempotent)
 
 ## 運用チェックリスト（導入後の小ワザ）
 
