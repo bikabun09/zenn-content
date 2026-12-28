@@ -3,7 +3,7 @@ title: "止まらないGAS日次バッチ設計：データ不備をスキップ
 emoji: "🛡️"
 type: "tech"
 topics: ["gas", "googleappsscript", "spreadsheet", "自動化", "設計"]
-published: false
+published: true
 ---
 
 Google Apps Script（GAS）でスプレッドシートの売上・案件管理を自動化したとき、運用開始から 1 週間で壊れる原因の大半はロジックではなく **「現場の手入力」と「再実行」** です。
