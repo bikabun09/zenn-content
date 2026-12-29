@@ -192,3 +192,9 @@ Verilator は 2 値シミュレータであるため、デフォルト設定の�
 - **note（関連記事）**: [RTL検証環境構築・自動化の記録](https://note.com/real_alpaca3176/n/nb2a446b9ba4b?utm_source=zenn&utm_medium=article&utm_campaign=verilator_tb_gen)
 
 ※本記事のコードおよび生成ツールの出力は、検証立ち上げ支援を目的とした参考例です。ご利用の Verilator バージョン・コンパイラ環境に合わせて適宜調整のうえご活用ください。
+
+---
+### 関連コンテンツ・すぐ試せる実行キット
+- **体系的に学ぶ（Zenn 有料本 ¥2,900）**: [Verilator 5 × UVM × cocotb 実務ハンドブック](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
+- **CI 検証キットをそのまま使う（BOOTH）**: [Verilator CI Framework Pro #1（Solo ¥14,800 / Corp ≤10名 ¥37,800）](https://pepesoft.booth.pm/items/9551182?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
+- **英語版 / 海外購入（Gumroad）**: [Verilator CI Framework Pro #1（$99 / $249）](https://bikabun.gumroad.com/l/vorwzn?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
