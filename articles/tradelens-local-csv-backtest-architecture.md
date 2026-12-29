@@ -983,3 +983,7 @@ Heap Used            : 27.06 MB
 
 > **【再掲・法規免責】**
 > 本記事および関連ツールは過去CSVデータの技術的な集計・検証支援を目的としており、投資助言・売買推奨・利益保証・税理士法上の税務代理や個別税務判断を行うものではありません。確定申告・納税手続きは必ず証券会社の公式年間取引報告書および税理士・税務署の案内を優先してください。
+
+---
+### ローカル環境ですぐ検証する
+- **TradeLens（BOOTH）**: [https://booth.pm/ja/items/9237423](https://booth.pm/ja/items/9237423?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_backlink)
