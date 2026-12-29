@@ -335,3 +335,9 @@ Verilator 5.020 は商用シミュレータの完全互換ではありません�
   - [BOOTH 配布ページはこちら](https://pepesoft.booth.pm/items/9356855?utm_source=zenn&utm_medium=article&utm_campaign=verilator_starter)
 - **設計背景・解説記事（note）**：OSS 検証環境を実務・個人開発でどう位置づけ、どのような手順で整備したかの詳細解説をまとめています。
   - [note 解説記事を読む](https://note.com/real_alpaca3176/n/nb2a446b9ba4b?utm_source=zenn&utm_medium=article&utm_campaign=verilator_starter)
+
+---
+### 関連コンテンツ・すぐ試せる実行キット
+- **体系的に学ぶ（Zenn 有料本 ¥2,900）**: [Verilator 5 × UVM × cocotb 実務ハンドブック](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
+- **CI 検証キットをそのまま使う（BOOTH）**: [Verilator CI Framework Pro #1（Solo ¥14,800 / Corp ≤10名 ¥37,800）](https://pepesoft.booth.pm/items/9551182?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
+- **英語版 / 海外購入（Gumroad）**: [Verilator CI Framework Pro #1（$99 / $249）](https://bikabun.gumroad.com/l/vorwzn?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
