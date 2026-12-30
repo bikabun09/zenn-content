@@ -341,3 +341,10 @@ jobs:
 3. **検証済みリポジトリ一式をチーム CI へ即導入（個人 4,980円 / 法人商用・無制限 CI ランナー 19,800円・$99/$249）**
    - 国内経費・領収書対応（BOOTH）: **[Verilator 5 CI Verification Framework（BOOTH）](https://pepesoft.booth.pm/items/9356855?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**
    - グローバル法人研究開発費・英語 LP（Gumroad $99 Solo / $249 Corporate）: **[Verilator 5 CI Framework — Enterprise Pack (EN)](https://dev-automation-portfolio.pages.dev/verilator_ci_framework_en?utm_source=zenn&utm_medium=article&utm_campaign=verilator5_sva_ci)**
+
+### CSR レジスタマップの設計・生成もあわせて自動化するなら（RegMap Local Studio）
+
+検証ハーネスの次につまずきやすいのが、**CSR レジスタ仕様（CSV/YAML）と RTL / C ヘッダ / 検証モデルの同期ズレ**です。ブラウザ完結・外部送信ゼロで試せるローカルツールを用意しています。
+
+- **無料版（¥0）でまず試す**：[RegMap Local Studio v1.0 Free（BOOTH）](https://pepesoft.booth.pm/items/9490092?utm_source=zenn&utm_medium=article&utm_campaign=regmap_free_jp)
+- **実務一式（¥3,980・買い切り）**：[RegMap Local Studio v1.0 Pro（BOOTH）](https://pepesoft.booth.pm/items/9490040?utm_source=zenn&utm_medium=article&utm_campaign=regmap_pro_jp)
