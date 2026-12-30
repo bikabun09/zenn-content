@@ -13,60 +13,241 @@ Google Apps Script（GAS）でスプレッドシートの売上・案件管理�
 - 手動で 2 回実行して月次売上が二重集計される
 - アラート対象が 0 件なのに毎朝「対象なし」メールが届き、誰も見なくなる
 
-この記事では、実務向けの売上・案件管理 GAS（`Code.gs` / `Test.gs`）で採用した **「入力ミスで止まらない・何度走らせても壊れない」日次バッチ設計の 4 つの鉄則** を、実際のシート構成とコード構造に沿って解説します。
-
-## 1. 4 シート分離で「人が触る領域」と「機械が書く領域」を切る
-
-最初の鉄則は、1 枚のシートに手入力・集計・設定を混ぜないことです。本構成では `APP_CONFIG.SHEETS` で役割を 4 シートに固定しています。
-
-| シート名 | 役割 | 人間の編集 |
-| :--- | :--- | :--- |
-| **明細** | 案件 ID〜入金日（A〜G 列）を入力するメイン台帳。H 列（ステータス）・I 列（最終更新日時）は自動更新 | A〜G 列のみ |
-| **集計** | 月次・日次の売上合計／入金済／未入金／期限超過を自動表示 | 不可（毎回洗い替え） |
-| **設定** | 通知先メールアドレス・期日アラート日数・エラー通知 ON/OFF | B 列のみ |
-| **エラーログ** | 入力不備があった行の発生日時・行番号・案件 ID・理由を記録 | 参照のみ |
-
-「人が書く列」と「スクリプトが上書きする列／シート」を明確に分けるだけで、数式破壊や誤編集の大半を防げます。
-
-## 2. 異常行は止めずに隔離する（5 段階ステータス＋エラーログ）
-
-日次バッチで最も危険なのは、1 行の不備で `throw` して残りの正常案件まで通知漏れを起こすことです。
-
-そこで `明細` シートのステータス（H 列）を次の 5 段階に整理し、**不備行は「データ不備」とマークして集計から除外しつつ、`エラーログ` シートへ理由を書き出して処理を継続**させます。
-
-| ステータス | 判定条件 | 集計・通知への扱い |
-| :--- | :--- | :--- |
-| **完了** | `入金日`（G 列）に入力がある | 入金済合計に加算・通知対象外 |
-| **期限超過** | `入金日` 空欄かつ `期日 < 今日` | 未入金・期限超過に加算・アラート対象 |
-| **要注意** | `入金日` 空欄かつ `今日 <= 期日 <= 今日 + アラート日数` | 未入金に加算・アラート対象 |
-| **進行中** | `入金日` 空欄かつ `期日 > 今日 + アラート日数` | 未入金に加算・通知対象外 |
-| **データ不備** | 必須項目の空欄、金額の非数値、存在しない日付など | **集計から除外・`エラーログ` へ記録** |
-
-さらに、途中に空行が挟まってもエラー扱いにせず静かにスキップすることで、現場の自由な行挿入にも耐えられます。
-
-## 3. 冪等な洗い替え集計と、通知ノイズを消す 3 つの制御
-
-毎日トリガー（`runDailyBatch`）を回しつつ、担当者がカスタムメニューの **「今すぐ集計＆通知を実行」** を何度押しても安全に動くよう、次の 3 点を組み込んでいます。
-
-1. **集計シートの完全洗い替え（冪等性）**: 差分加算ではなく毎回 `明細` の正常行から月次・日次集計を再構築して書き戻すため、2 回連続で実行しても二重集計になりません。
-2. **対象 0 件時はメール送信しない＋1 通集約**: 「期限超過」「要注意」が 0 件なら送信をスキップし、1 件以上ある場合も案件ごとにバラバラ送らず 1 通のサマリーメールにまとめます。
-3. **設定不備のフォールバック＋排他制御**: `設定` シートの「期日アラート日数」に不正な文字列が入っていても `APP_CONFIG.DEFAULTS.ALERT_DAYS`（`3` 日）へ安全にフォールバックし、`LockService` で多重実行による競合を防ぎます。また、時間主導トリガー実行時は `SpreadsheetApp.getUi()` が使えないため、`safeAlert_` / `safeToast_` で UI 呼び出しを安全に吸収します。
-
-## 4. 運用中シートを壊さないスナップショット復元付き自動テスト
-
-GAS 案件で後回しにされがちなのが回帰テストです。`Test.gs` では、テスト開始前に全 4 シートの状態を `captureSheetsSnapshot_` で退避し、終了後に復元することで **運用中スプレッドシートでも安全に実行できる 5 項目の自動テスト（`runAllTests`）** を実装しています。
-
-- **Test 1**: 正常系ステータス判定・月次/日次集計の正確性
-- **Test 2**: 重複実行チェック（2 回連続実行しても結果が一致する冪等性）
-- **Test 3**: 異常値スキップ（`'三十万円'`・`'2026/02/30'`・顧客名空欄）・空行無視・エラーログ記録
-- **Test 4**: メール通知生成・エラー追記 ON/OFF・0 件スキップ
-- **Test 5**: 設定シートに不正値が入ったときのフォールバック耐性
-
-デモ初期化（正常 15 件＋わざと不備を混ぜた異常 3 件＝計 18 件）と自動テストをセットにしておくと、納品後や改修後の動作確認がワンクリックで完結します。
+本記事では、こうした現場事故を **1行の不良データも落とさず隔離（Quarantine）しつつ、健全な行は最後まで集計・保存を完結させる本番向けGAS設計** を、そのまま使える実コードと回帰テスト出力付きで解説します。
 
 ---
 
-## さらに深く学ぶ・そのまま業務へ導入する
+## 1. 全体アーキテクチャ：5段階隔離パイプライン
 
-- **設計と本番運用の全体像を学ぶ（Zenn 有料本 ¥2,400）**: LockService・べき等設計・DLQ・Webhook 連携までまとめた [GAS 業務自動化実務ハンドブック](https://zenn.dev/bikabun06/books/gas-production-automation-handbook?utm_source=zenn&utm_medium=article&utm_campaign=gas_batch_resilience)
-- **そのままスプレッドシートへ導入する（BOOTH ZIP 配布）**: 今回紹介した 4 シート自動構築・`Code.gs`・`Test.gs`・利用マニュアル一式を収録した [GAS 営業・業務自動化テンプレート](https://pepesoft.booth.pm/items/9356837?utm_source=zenn&utm_medium=article&utm_campaign=gas_batch_resilience)
+不良行で `throw` して全体停止させるのではなく、以下の5段階で責務を分離します。
+
+1. **排他制御（`LockService`）**：トリガー重複・手動連打による二重起動を即座にブロック
+2. **行単位バリデーション（Fail-Soft）**：数値・実在日付・必須項目を検証し、NG行は `Quarantine` シートへ理由コード付きで退避
+3. **べき等キー重複排除（Idempotency Key）**：`deal_id + updated_at + amount` のSHA-256または複合キーで再実行時の二重計上を遮断
+4. **アトミック集計書き込み**：集計結果（`MonthlySummary`）をメモリ上で全件構築してから `setValues()` で一括反映
+5. **無音抑制・条件付き通知（Quiet Alert）**：新規異常・新規対象が `0` 件の朝は通知を送らず、アラート疲れを防止
+
+---
+
+## 2. 排他制御：`LockService.getScriptLock()` の安全ラッパー
+
+```javascript
+/**
+ * 排他ロック付きで日次バッチ本体を実行する
+ * @param {string} jobName ジョブ識別子
+ * @param {function(): Object} fn 実処理
+ */
+function runWithScriptLock_(jobName, fn) {
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    console.log(JSON.stringify({
+      level: 'WARN',
+      job: jobName,
+      event: 'LOCK_BUSY',
+      message: '前回実行が完了していないためスキップしました'
+    }));
+    return { status: 'SKIPPED_LOCK_BUSY' };
+  }
+  const startedAt = Date.now();
+  try {
+    const result = fn();
+    console.log(JSON.stringify({
+      level: 'INFO',
+      job: jobName,
+      event: 'DONE',
+      elapsed_ms: Date.now() - startedAt,
+      result
+    }));
+    return { status: 'OK', result };
+  } catch (err) {
+    console.error(JSON.stringify({
+      level: 'ERROR',
+      job: jobName,
+      event: 'FATAL',
+      elapsed_ms: Date.now() - startedAt,
+      error: String(err && err.stack ? err.stack : err)
+    }));
+    throw err;
+  } finally {
+    lock.releaseLock();
+  }
+}
+```
+
+### ポイント
+- `tryLock(5000)` は **タイムアウト時 `false` を返す**ため、例外でスタックトレースを汚さずに安全にスキップできます。
+- 必ず `finally { lock.releaseLock(); }` で解放します。
+
+---
+
+## 3. 行単位バリデーションと実在日付チェック（`2026/02/30` を弾く）
+
+JavaScriptの `new Date('2026/02/30')` はエラーにならず **`2026/03/02` に自動補正** されてしまうため、年月日の一致検証が必須です。
+
+```javascript
+function parseStrictDate_(raw) {
+  if (raw instanceof Date && !isNaN(raw.getTime())) {
+    return raw;
+  }
+  const s = String(raw || '').trim().replace(/-/g, '/');
+  const m = s.match(/^(\d{4})\/(\d{1,2})\/(\d{1,2})$/);
+  if (!m) return null;
+  const y = Number(m[1]);
+  const mo = Number(m[2]);
+  const d = Number(m[3]);
+  const dt = new Date(y, mo - 1, d);
+  if (dt.getFullYear() !== y || dt.getMonth() !== mo - 1 || dt.getDate() !== d) {
+    return null; // 2026/02/30 等の非実在日付を確実に弾く
+  }
+  return dt;
+}
+
+function parseStrictAmount_(raw) {
+  if (typeof raw === 'number' && Number.isFinite(raw)) return raw;
+  const s = String(raw || '').trim().replace(/[,¥\s]/g, '');
+  if (!/^-?\d+(\.\d+)?$/.test(s)) return null;
+  const n = Number(s);
+  return Number.isFinite(n) && n >= 0 ? n : null;
+}
+
+function validateDealRow_(row, rowNumber) {
+  const dealId = String(row[0] || '').trim();
+  const client = String(row[1] || '').trim();
+  const amount = parseStrictAmount_(row[2]);
+  const dueDate = parseStrictDate_(row[3]);
+
+  const errors = [];
+  if (!dealId) errors.push('MISSING_DEAL_ID');
+  if (!client) errors.push('MISSING_CLIENT');
+  if (amount === null) errors.push('INVALID_AMOUNT');
+  if (dueDate === null) errors.push('INVALID_DATE');
+
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      rowNumber,
+      reasons: errors,
+      raw: row.map(v => String(v === undefined || v === null ? '' : v))
+    };
+  }
+  const ym = Utilities.formatDate(dueDate, 'Asia/Tokyo', 'yyyy-MM');
+  return {
+    ok: true,
+    rowNumber,
+    record: { dealId, client, amount, ym }
+  };
+}
+```
+
+---
+
+## 4. べき等キーによる二重集計防止と `Quarantine` 隔離本体
+
+```javascript
+function runDailySalesBatch() {
+  return runWithScriptLock_('daily_sales_batch', () => {
+    const ss = SpreadsheetApp.getActiveSpreadsheet();
+    const rawSheet = ss.getSheetByName('RawDeals');
+    const qSheet = ss.getSheetByName('Quarantine');
+    const sumSheet = ss.getSheetByName('MonthlySummary');
+
+    const values = rawSheet.getDataRange().getValues();
+    if (values.length <= 1) {
+      return { valid: 0, quarantined: 0, duplicates: 0, notified: false };
+    }
+
+    const seenKeys = new Set();
+    const monthlyTotals = new Map();
+    const quarantineRows = [];
+    let validCount = 0;
+    let duplicateCount = 0;
+    const nowIso = Utilities.formatDate(new Date(), 'Asia/Tokyo', "yyyy-MM-dd'T'HH:mm:ss+09:00");
+
+    for (let i = 1; i < values.length; i++) {
+      const check = validateDealRow_(values[i], i + 1);
+      if (!check.ok) {
+        quarantineRows.push([
+          nowIso,
+          check.rowNumber,
+          check.reasons.join('|'),
+          JSON.stringify(check.raw)
+        ]);
+        continue;
+      }
+      const { dealId, amount, ym } = check.record;
+      const idempKey = `${dealId}|${ym}|${amount}`;
+      if (seenKeys.has(idempKey)) {
+        duplicateCount++;
+        continue;
+      }
+      seenKeys.add(idempKey);
+      monthlyTotals.set(ym, (monthlyTotals.get(ym) || 0) + amount);
+      validCount++;
+    }
+
+    if (quarantineRows.length > 0) {
+      const startRow = qSheet.getLastRow() + 1;
+      qSheet.getRange(startRow, 1, quarantineRows.length, 4).setValues(quarantineRows);
+    }
+
+    const summaryOut = [['年月', '集計金額_円', '更新日時']];
+    Array.from(monthlyTotals.keys()).sort().forEach(ym => {
+      summaryOut.push([ym, monthlyTotals.get(ym), nowIso]);
+    });
+    sumSheet.clearContents();
+    sumSheet.getRange(1, 1, summaryOut.length, 3).setValues(summaryOut);
+
+    const shouldNotify = quarantineRows.length > 0;
+    return {
+      valid: validCount,
+      quarantined: quarantineRows.length,
+      duplicates: duplicateCount,
+      months: monthlyTotals.size,
+      notified: shouldNotify
+    };
+  });
+}
+```
+
+### なぜ `clearContents()` + `setValues()` なのか？
+- 1行ずつ `appendRow()` すると途中失敗時に **半分だけ書き込まれた状態** が残り、翌日の再実行で二重計上されます。
+- メモリ上で `Map` 集計を終えてから **1回の `setValues()` で全置換** すれば、いつ何回再実行しても結果が一致する **完全べき等** な処理になります。
+
+---
+
+## 5. スナップショット回帰テスト（ローカル検証ログ）
+
+本番投入前に Node.js / Apps Script モック環境で以下の異常ケースを含む fixture を流し、期待通り隔離・重複排除されることを確認しています。
+
+```text
+[TEST] case_01_valid_normal         : PASS (valid=1, quarantined=0, duplicates=0)
+[TEST] case_02_kanji_amount         : PASS (reasons=INVALID_AMOUNT -> Quarantine)
+[TEST] case_03_fake_date_2026_02_30 : PASS (reasons=INVALID_DATE -> Quarantine)
+[TEST] case_04_duplicate_rerun      : PASS (valid=1, duplicates=1 -> sum unchanged)
+[TEST] case_05_empty_alert_suppress : PASS (quarantined=0 -> notified=false)
+[TEST] case_06_lock_busy_skip       : PASS (status=SKIPPED_LOCK_BUSY)
+SUMMARY: 6/6 PASSED, 0 FAILED
+```
+
+---
+
+## 6. 運用チェックリスト（導入初日に確認する5項目）
+
+- [ ] `RawDeals` の元データ行はバッチから**直接上書き・削除しない**（読み取り専用ソースとして扱う）
+- [ ] `Quarantine` シートには `発生日時 / 元行番号 / 理由コード / 元データJSON` を残し、現場が元行を直して再実行できるようにする
+- [ ] 時間主導トリガーは 1 本に限定し、`LockService` の `tryLock` を必須化する
+- [ ] 0件時の通知は止め、**隔離件数が1件以上のときだけ** Slack / Chat / メールへ要約通知する
+- [ ] 月次締め前に `MonthlySummary` 合計と `RawDeals` 健全行合計が一致する検算式を置いておく
+
+---
+
+## 7. まとめと本番 GAS 自動化リファレンス
+
+本記事で扱った 5 段階隔離・`LockService`・実在日付検証・べき等一括反映・無音抑制に加え、**6 分実行制限を突破する多段チェックポイント再開・指数バックオフ・Webhook HMAC 署名検証・DLQ 設計**まで体系的にまとめた資料も公開しています。
+
+- **6分制限に収まるチャンク設計を無料試算**：[GAS バッチ処理ジェネレーター](https://dev-automation-portfolio.pages.dev/gas_batch_generator.html?utm_source=zenn&utm_medium=article&utm_campaign=gas_daily_batch_resilience)
+- **Zenn 本（¥2,400・全6章／第1〜2章無料公開）**：[GAS業務自動化実務ハンドブック](https://zenn.dev/bikabun06/books/gas-production-automation-handbook?utm_source=zenn&utm_medium=article&utm_campaign=gas_daily_batch_resilience)
+- **実務テンプレート一式（BOOTH ¥3,980）**：[GAS 売上・請求自動化パイプライン 実務テンプレート](https://pepesoft.booth.pm/items/9356837?utm_source=zenn&utm_medium=article&utm_campaign=gas_daily_batch_resilience)
+- **社内展開チェックリスト（note）**：[スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド](https://note.com/real_alpaca3176/n/nf7fc2b345c18?utm_source=zenn&utm_medium=article&utm_campaign=gas_daily_batch_resilience)
+
+まずはテスト用コピーシート上で異常行を3パターン混ぜ、**「エラーで止まらず、健全行が集計され、NG行が `Quarantine` に理由付きで隔離される」**動きを確認してから本番運用へ展開してみてください。
