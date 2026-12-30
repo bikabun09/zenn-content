@@ -251,3 +251,14 @@ SUMMARY: 6/6 PASSED, 0 FAILED
 - **社内展開チェックリスト（note）**：[スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド](https://note.com/real_alpaca3176/n/nf7fc2b345c18?utm_source=zenn&utm_medium=article&utm_campaign=gas_daily_batch_resilience)
 
 まずはテスト用コピーシート上で異常行を3パターン混ぜ、**「エラーで止まらず、健全行が集計され、NG行が `Quarantine` に理由付きで隔離される」**動きを確認してから本番運用へ展開してみてください。
+---
+
+## 8. よくある失敗パターンと即効切り分け表
+
+| 症状 | よくある原因 | 対処 |
+| :--- | :--- | :--- |
+| 再実行で売上が2倍になる | `appendRow` 追記方式／べき等キー未設定 | メモリ集計＋`clearContents()`＋`setValues()` へ統一 |
+| `2026/02/30` が3月分に混入 | `new Date(str)` の自動繰り越しを放置 | `parseStrictDate_` で年月日の往復一致を検証 |
+| トリガーが重複してタイムアウト | `LockService` 未導入 | `runWithScriptLock_` の `tryLock(5000)` でスキップ |
+| アラートメールが誰も読まれない | 0件時にも「異常なし」を毎回送信 | `quarantineRows.length > 0` のときだけ通知 |
+| 不良行の原因が追跡できない | ログが `console.log(err)` のみ | `発生日時 / 元行番号 / 理由コード / 元データJSON` を `Quarantine` に保存 |
