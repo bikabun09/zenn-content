@@ -222,3 +222,8 @@ node examples/test_gas_patterns.mjs
 4. テスト用シート（本番以外の送信先・ダミーエンドポイント）で 1 回手動実行し、ログとステータス遷移が期待通りか。
 
 次章では、このローカル検証戦略をそのまま体現したコアモジュール `examples/gas_core_patterns.mjs` の実装詳細と、Node.js（v24.20.0）で全 6 ケースを実機実行した検証ログを詳しく解説します。
+
+---
+## 関連テンプレート・領収書対応（任意・買い切り）
+- [GAS業務自動化 運用テンプレート一式（BOOTH 9356837・¥3,980）](https://pepesoft.booth.pm/items/9356837)
+- [事前稟議・領収書・請求書払いガイド](https://dev-automation-portfolio.pages.dev/corporate_justification_ja)
