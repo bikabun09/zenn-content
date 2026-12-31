@@ -299,4 +299,4 @@ lint_off -rule PINMISSING -file "*/axis_frame_length_adjust_fifo.v" -match "*sta
 ## 関連パッケージ（任意・買い切り）
 - [AXI4-Stream DMA Pro / 導入枠（BOOTH 9579895）](https://pepesoft.booth.pm/items/9579895)
 - [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943)
-- [Zenn 有償本『Verilator 5 + UVM / cocotb ハンドブック』（¥2,900）](https://zenn.dev/books/verilator5-uvm-cocotb-handbook)
+- [Zenn 有償本『Verilator 5 + UVM / cocotb ハンドブック』（¥2,900）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook)
