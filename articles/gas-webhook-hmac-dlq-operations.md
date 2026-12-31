@@ -3,7 +3,7 @@ title: "GASのdoPost Webhook運用設計：制約回避・HMAC署名検証・バ
 emoji: "🔐"
 type: "tech"
 topics: ["gas", "googleappsscript", "webhook", "security", "javascript"]
-published: false
+published: true
 ---
 
 Google Apps Script（GAS）の Web アプリ（`doPost(e)`）を使って外部サービスからの Webhook を受信し、スプレッドシートや外部 API と連携させる構成は、サーバー管理不要で素早く立ち上げられる点が魅力です。一方で、PoC のまま本番運用へ移行すると、以下の 3 つの領域で高確率に事故が発生します。
