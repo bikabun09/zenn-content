@@ -284,3 +284,19 @@ lint_off -rule PINMISSING -file "*/axis_frame_length_adjust_fifo.v" -match "*sta
 - [BOOTH Pro #2: AXI4-Stream / DMA 決定論的検証パック（個人 ¥14,800／法人 ¥37,800）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=article&utm_campaign=axis_cdc)
 - [BOOTH 国内法人一括スイート（¥49,800・社内複数名ライセンス）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article&utm_campaign=axis_cdc)
 - [1枚稟議・情シス安全証明キット（社内決裁テンプレート）](https://dev-automation-portfolio.pages.dev/corporate_justification_ja?utm_source=zenn&utm_medium=article&utm_campaign=axis_cdc)
+
+## 11/11 故障注入サマリー（Verilator 5 ローカル実測）
+
+| 区分 | 検出件数 | 判定 |
+| --- | --- | --- |
+| Gray-code ポインタ1-bit欠落・スキュー | 4/4 | 全件検出 |
+| AXI4-Stream `TVALID`/`TREADY` バックプレッシャ逆転 | 4/4 | 全件検出 |
+| 非同期リセット解除・メタスタビリティ境界 | 3/3 | 全件検出 |
+| **合計** | **11/11** | **PASS（外部送信ゼロ）** |
+
+![Verilator 5 CI 8/8 負論理チェック（2.14秒）](https://dev-automation-portfolio.pages.dev/assets/demo_verilator_ci_8of8_2s14.gif)
+
+## 関連パッケージ（任意・買い切り）
+- [AXI4-Stream DMA Pro / 導入枠（BOOTH 9579895）](https://pepesoft.booth.pm/items/9579895)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943)
+- [Zenn 有償本『Verilator 5 + UVM / cocotb ハンドブック』（¥2,900）](https://zenn.dev/books/verilator5-uvm-cocotb-handbook)
