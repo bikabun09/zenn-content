@@ -324,3 +324,13 @@ initial forever #5 clk = ~clk;   // -Wall でも BLKSEQ 警告が出ない
   - https://pepesoft.booth.pm/items/9356855
 
 次章では、いよいよ実用 RTL（APB3 スレーブ）を題材に、Verilator 5 の `--timing` 並行制御・DPI-C・波形圧縮・ビルド最適化を実測データとともに深掘りします。
+
+
+:::message
+**法人・開発チーム向けオフライン検証スイート（買い切り・アフィリエイトなし）**
+個人向けの本書に加え、5万円未満の部門決裁に収まる即納パッケージと1枚稟議キットを用意しています。
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=book1&utm_campaign=booth_9579943)
+- [Pro#2 / Pro#3 法人ライセンス（BOOTH 9579922・¥37,800）](https://pepesoft.booth.pm/items/9579922?utm_source=zenn&utm_medium=book1&utm_campaign=booth_9579922)
+- [法人導入枠（BOOTH 9579895・¥14,800〜）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=book1&utm_campaign=booth_9579895)
+- [1枚稟議・導入効果説明キット（無料）](https://dev-automation-portfolio.pages.dev/corporate_justification_ja?utm_source=zenn&utm_medium=book1&utm_campaign=corp_sheet)
+:::

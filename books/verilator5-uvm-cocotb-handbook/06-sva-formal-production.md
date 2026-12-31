@@ -478,3 +478,13 @@ See lines with '%00' in ann_ch6_merged
   - https://dev-automation-portfolio.pages.dev/verilator_tb_generator.html
 
 本書が、日々の RTL 検証のボトルネックを解き放ち、より高速で確かなハードウェア開発を実現する一助となれば幸いです。
+
+
+:::message
+**法人・開発チーム向けオフライン検証スイート（買い切り・アフィリエイトなし）**
+個人向けの本書に加え、5万円未満の部門決裁に収まる即納パッケージと1枚稟議キットを用意しています。
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=book1&utm_campaign=booth_9579943)
+- [Pro#2 / Pro#3 法人ライセンス（BOOTH 9579922・¥37,800）](https://pepesoft.booth.pm/items/9579922?utm_source=zenn&utm_medium=book1&utm_campaign=booth_9579922)
+- [法人導入枠（BOOTH 9579895・¥14,800〜）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=book1&utm_campaign=booth_9579895)
+- [1枚稟議・導入効果説明キット（無料）](https://dev-automation-portfolio.pages.dev/corporate_justification_ja?utm_source=zenn&utm_medium=book1&utm_campaign=corp_sheet)
+:::
