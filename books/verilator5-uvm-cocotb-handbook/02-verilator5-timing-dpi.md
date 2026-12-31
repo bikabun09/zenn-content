@@ -1,4 +1,5 @@
 ---
+free: true
 title: "第2章 Verilator 5 の --timing・DPI-C・波形とビルド高速化の実務設計"
 ---
 
@@ -714,3 +715,7 @@ unoptflat_fixed: LINT PASS
 `-Wno-UNOPTFLAT` で警告を握り潰すと、実行時性能が数分の 1 に落ちるだけでなく、本当に危険な組合せループ（合成不能・収束しない回路）まで見逃す原因になります。必ず `split_var` または構造分離で根本対処してください。
 
 次章では、Verilator 5 の高速シミュレーションエンジンを **cocotb + pytest** で Python 駆動し、制約ランダム検証・Golden Scoreboard・GitHub Actions CI 自動化まで一気に組み上げます。
+
+
+## 法人一括導入・稟議テンプレート（任意）
+閉域網で全スイート・CI構成を一括導入したい法人向けに、[事前稟議・見積テンプレート](https://dev-automation-portfolio.pages.dev/corporate_justification_ja) および [国内法人一括スイート（BOOTH 9579943）](https://booth.pm/ja/items/9579943) を公開しています。
