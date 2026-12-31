@@ -1,5 +1,5 @@
 ---
-title: "Verilator 5 + SymbiYosys + Bitwuzla によるエアギャップ外部RTL受入監査（verilog-ethernet 98ファイル実測）"
+title: "Verilator 5 + SymbiYosys + Bitwuzla によるエアギャップ外部RTL受入監査（98ファイル実測）"
 emoji: "🛡️"
 type: "tech"
 topics: ["verilator", "verilog", "systemverilog", "fpga", "ci"]
