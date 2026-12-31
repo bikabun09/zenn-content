@@ -258,3 +258,10 @@ function runIdempotentBatch(options) {
 - **スタンドアロンGASで使う場合**：`SpreadsheetApp.getActiveSpreadsheet()` を `SpreadsheetApp.openById(SHEET_ID)` に置き換えてください。
 - **`DEAD_LETTER` 行を再投入したい場合**：元データの不備を修正したうえで、`status` を `PENDING`、`retry_count` を `0` に戻せば次回バッチで再処理されます。
 - **初回導入時は `Dry-Run` から**：`runIdempotentBatch({ dryRun: true })` でログ上の対象件数・重複件数を確認してから本番トリガーを登録すると安全です。
+
+
+:::message
+**無料ブラウザ生成ツール・買い切りテンプレート（アフィリエイトなし）**
+- [GAS doPost HMAC署名検証＆DLQ雛形ジェネレーター（無料）](https://dev-automation-portfolio.pages.dev/gas_webhook_hmac_dlq_generator_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=gas_hmac_gen)
+- [GAS営業自動化テンプレート（BOOTH 9356837・¥3,980）](https://pepesoft.booth.pm/items/9356837?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9356837)
+:::

@@ -341,3 +341,12 @@ Verilator 5.020 は商用シミュレータの完全互換ではありません�
 - **体系的に学ぶ（Zenn 有料本 ¥2,900）**: [Verilator 5 × UVM × cocotb 実務ハンドブック](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
 - **CI 検証キットをそのまま使う（BOOTH）**: [Verilator CI Framework Pro #1（Solo ¥14,800 / Corp ≤10名 ¥37,800）](https://pepesoft.booth.pm/items/9551182?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
 - **英語版 / 海外購入（Gumroad）**: [Verilator CI Framework Pro #1（$99 / $249）](https://bikabun.gumroad.com/l/vorwzn?utm_source=zenn&utm_medium=article&utm_campaign=verilator_backlink)
+
+
+:::message
+**閉域・法人向け RTL 検証スイート（買い切り・アフィリエイトなし）**
+- [外部 OSS RTL IP 受入監査ガイド（98ファイル / 31ファイル実測）](https://dev-automation-portfolio.pages.dev/airgap_oss_ip_audit_guide_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=oss_audit)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579943)
+- [Pro#2 / Pro#3 法人ライセンス（BOOTH 9579922・¥37,800）](https://pepesoft.booth.pm/items/9579922?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579922)
+- [法人導入枠（BOOTH 9579895・¥14,800〜）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579895)
+:::

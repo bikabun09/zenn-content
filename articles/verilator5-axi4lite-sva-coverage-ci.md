@@ -348,3 +348,12 @@ jobs:
 
 - **無料版（¥0）でまず試す**：[RegMap Local Studio v1.0 Free（BOOTH）](https://pepesoft.booth.pm/items/9490092?utm_source=zenn&utm_medium=article&utm_campaign=regmap_free_jp)
 - **実務一式（¥3,980・買い切り）**：[RegMap Local Studio v1.0 Pro（BOOTH）](https://pepesoft.booth.pm/items/9490040?utm_source=zenn&utm_medium=article&utm_campaign=regmap_pro_jp)
+
+
+:::message
+**閉域・法人向け RTL 検証スイート（買い切り・アフィリエイトなし）**
+- [外部 OSS RTL IP 受入監査ガイド（98ファイル / 31ファイル実測）](https://dev-automation-portfolio.pages.dev/airgap_oss_ip_audit_guide_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=oss_audit)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579943)
+- [Pro#2 / Pro#3 法人ライセンス（BOOTH 9579922・¥37,800）](https://pepesoft.booth.pm/items/9579922?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579922)
+- [法人導入枠（BOOTH 9579895・¥14,800〜）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579895)
+:::

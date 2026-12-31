@@ -331,3 +331,12 @@ python3 scripts/verilator_to_sarif.py build/lint.log build/verilator_results.sar
 ### Q21. ビルドキャッシュや生成ディレクトリをどう扱うべきか（チェック 21）
 
 `obj_dir/` は必ず `.gitignore` に登録し、`make clean` で完全再生成できる状態を維持してください。ローカルと CI で古い中間生成物が残ると、ヘッダー変更やパラメータ幅変更の反映漏れで原因不明のリンクエラーや誤ったシミュレーション結果が発生します。
+
+
+:::message
+**閉域・法人向け RTL 検証スイート（買い切り・アフィリエイトなし）**
+- [外部 OSS RTL IP 受入監査ガイド（98ファイル / 31ファイル実測）](https://dev-automation-portfolio.pages.dev/airgap_oss_ip_audit_guide_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=oss_audit)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579943)
+- [Pro#2 / Pro#3 法人ライセンス（BOOTH 9579922・¥37,800）](https://pepesoft.booth.pm/items/9579922?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579922)
+- [法人導入枠（BOOTH 9579895・¥14,800〜）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579895)
+:::

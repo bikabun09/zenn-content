@@ -277,3 +277,12 @@ A. 組み合わせ回路（`always_comb` / `always @*`）では `=` が正です
 
 **Q. クラウドLLMと併用するメリットはありますか？**
 A. 公開OSSであれば補助的に利用できますが、NDA対象RTLではまず**決定論的ツールで100%オフラインの一次監査・証跡固定**を完結させることが情報セキュリティ上の大前提になります。
+
+
+:::message
+**閉域・法人向け RTL 検証スイート（買い切り・アフィリエイトなし）**
+- [外部 OSS RTL IP 受入監査ガイド（98ファイル / 31ファイル実測）](https://dev-automation-portfolio.pages.dev/airgap_oss_ip_audit_guide_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=oss_audit)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579943)
+- [Pro#2 / Pro#3 法人ライセンス（BOOTH 9579922・¥37,800）](https://pepesoft.booth.pm/items/9579922?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579922)
+- [法人導入枠（BOOTH 9579895・¥14,800〜）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9579895)
+:::

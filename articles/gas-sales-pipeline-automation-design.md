@@ -807,3 +807,10 @@ function benchmarkBatchVsSequential_(seqSheet, batchSheet, rowCount) {
 - **運用設計・導入チェックリスト解説（note）**
   権限設計・エラー通知・月次締めオペレーションの分担など、社内展開時に躓きやすい運用面のポイントをまとめています。
   [スプレッドシート×GAS 請求自動化を社内運用に乗せる設計ガイド（note）](https://note.com/real_alpaca3176/n/nf7fc2b345c18?utm_source=zenn&utm_medium=article&utm_campaign=gas_sales_pipeline)
+
+
+:::message
+**無料ブラウザ生成ツール・買い切りテンプレート（アフィリエイトなし）**
+- [GAS doPost HMAC署名検証＆DLQ雛形ジェネレーター（無料）](https://dev-automation-portfolio.pages.dev/gas_webhook_hmac_dlq_generator_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=gas_hmac_gen)
+- [GAS営業自動化テンプレート（BOOTH 9356837・¥3,980）](https://pepesoft.booth.pm/items/9356837?utm_source=zenn&utm_medium=article_cta&utm_campaign=booth_9356837)
+:::

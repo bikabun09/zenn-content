@@ -987,3 +987,10 @@ Heap Used            : 27.06 MB
 ---
 ### ローカル環境ですぐ検証する
 - **TradeLens（BOOTH）**: [https://booth.pm/ja/items/9237423](https://booth.pm/ja/items/9237423?utm_source=zenn&utm_medium=article&utm_campaign=tradelens_backlink)
+
+
+:::message
+**無料ローカル診断ツール・買い切りパック（アフィリエイトなし）**
+- [証券CSV 列構造・文字化け・口座区分 診断ツール（外部送信ゼロ・無料）](https://dev-automation-portfolio.pages.dev/sbi_rakuten_csv_header_checker_ja?utm_source=zenn&utm_medium=article_cta&utm_campaign=csv_checker)
+- [TradeLens Pro FullPack（BOOTH 9237423・¥2,980）](https://pepesoft.booth.pm/items/9237423?utm_source=zenn&utm_medium=article_cta&utm_campaign=tradelens_9237423)
+:::
