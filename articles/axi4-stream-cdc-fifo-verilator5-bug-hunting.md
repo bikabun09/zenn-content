@@ -3,7 +3,7 @@ title: "AXI4-Stream × Gray-code 非同期 FIFO の故障注入テストを Veri
 emoji: "🔬"
 type: "tech"
 topics: ["fpga", "verilog", "systemverilog", "verilator", "formalverification"]
-published: false
+published: true
 ---
 
 AXI4-Stream（`tvalid` / `tready` / `tdata` / `tkeep` / `tlast`）と非同期 Gray-code FIFO を組み合わせたデータパスは、FPGA 設計で最もよく使われる一方で、**シミュレーションのハッピーパスだけでは絶対に顕在化しないバグ**が潜みやすい箇所でもあります。
