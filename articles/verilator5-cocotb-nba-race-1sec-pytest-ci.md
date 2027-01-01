@@ -234,3 +234,16 @@ make bug    # -DBUG_DROP_ACK 注入時に SVA_TIMEOUT で非ゼロ終了を検�
 - cocotb × Verilator 5 の間欠バグの多くは **`RisingEdge` 直後サンプリングの NBA 競合** が原因。観測は `ReadOnly()`、駆動は `NextTimeStep()` へ分離する。
 - **`--build-jobs 0` + `sim_build/` SHA-256 キャッシュ** を組み合わせると、Python テスト修正時のフィードバックループを 1 秒台まで短縮できる。
 - 正常系 PASS だけでなく、**故障注入（`-DBUG_*`）で確実に FAIL すること** を CI で確認して初めて信頼できる回帰ゲートになる。
+
+---
+
+## よくある質問（FAQ）
+
+**Q. `ReadOnly()` の直後に `dut.sig.value = 1` と書くとエラーになります。どうすればいいですか？**
+A. `ReadOnly()` フェーズ中は信号の書き換えが禁止されています。観測だけを終えた後、必ず `await NextTimeStep()` または次の `await RisingEdge(dut.clk)` を挟んでから代入してください。
+
+**Q. `--build-jobs 0` を使うと古い Verilator 4 系で動きませんか？**
+A. 本記事のフラグは Ubuntu 24.04 標準の Verilator 5.020 系を前提としています。旧バージョンで未対応の場合は `--build-jobs` を外して通常ビルドへ切り替えてください。
+
+**Q. 波形（FST）を毎回出力すると CI が遅くなりませんか？**
+A. 通常回帰では FST をオフにし、テスト失敗時のみ環境変数 `WAVES=1` で再実行する構成が高速・省容量です。
