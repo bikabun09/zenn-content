@@ -1,4 +1,5 @@
 ---
+free: true
 title: "第3章 cocotb + Verilator 5 + pytest による Python 駆動検証と CI 自動化"
 ---
 
@@ -547,3 +548,9 @@ jobs:
 4. **失敗時限定（`if: failure()`）の FST 回収**: 成功ランでストレージを圧迫せず、落ちたときだけ数 KB〜数 MB の `dump.fst` を回収できるため、開発者は CI 画面から FST を落としてそのまま GTKWave で原因サイクルを開けます。
 
 次章（第 4 章）では、SystemVerilog 側だけで保守性の高い大規模テストベンチを組むための「`uvm_pkg` 非依存・軽量 UVM クラス検証アーキテクチャ」へ進みます。
+
+---
+## 法人一括導入・A4見積書PDFのご案内（任意・買い切り）
+- [国内法人一括スイート（BOOTH 9579943・税込¥49,800・5万円未満決裁）](https://pepesoft.booth.pm/items/9579943)
+- [事前稟議書・A4御見積書PDF即時印刷・インボイス70%経過措置案内](https://dev-automation-portfolio.pages.dev/corporate_justification_ja)
+- [スポットRTL監査サンプル（SV修正パッチ・SARIF 2.1.0）](https://dev-automation-portfolio.pages.dev/sample_apb3_axi4lite_audit_report_ja)
