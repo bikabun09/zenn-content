@@ -297,6 +297,6 @@ lint_off -rule PINMISSING -file "*/axis_frame_length_adjust_fifo.v" -match "*sta
 ![Verilator 5 CI 8/8 負論理チェック（2.14秒）](https://dev-automation-portfolio.pages.dev/assets/demo_verilator_ci_8of8_2s14.gif)
 
 ## 関連パッケージ（任意・買い切り）
-- [AXI4-Stream DMA Pro / 導入枠（BOOTH 9579895）](https://pepesoft.booth.pm/items/9579895)
-- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943)
-- [Zenn 有償本『Verilator 5 + UVM / cocotb ハンドブック』（¥2,900）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook)
+- [AXI4-Stream DMA Pro / 導入枠（BOOTH 9579895）](https://pepesoft.booth.pm/items/9579895?utm_source=zenn&utm_medium=article_cta&utm_campaign=axis_cdc)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=axis_cdc)
+- [Zenn 有償本『Verilator 5 + UVM / cocotb ハンドブック』（¥2,900）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article_cta&utm_campaign=axis_cdc)

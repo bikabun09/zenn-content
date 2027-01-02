@@ -272,6 +272,6 @@ function processOneRecord_(eventId, payloadJson) {
 ## 関連リソース（完全オフライン運用・実戦テンプレート）
 
 - **GAS自動化 本番運用設計ガイド（Zenn Book・¥2,400）**：べき等ロック・HMAC署名検証・DLQ・通知テンプレートの完全版。  
-  https://zenn.dev/bikabun06/books/gas-automation-playbook
+  https://zenn.dev/bikabun06/books/gas-automation-playbook?utm_source=zenn&utm_medium=article_cta&utm_campaign=gas_6min_timeout_dlq
 - **GAS・業務自動化スポット開発相談（pepesoft）**：  
   https://dev-automation-portfolio.pages.dev/hire_gas_automation_engineer_ja

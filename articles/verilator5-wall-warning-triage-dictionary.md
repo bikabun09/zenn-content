@@ -211,10 +211,10 @@ verilator --lint-only -Wall --assert lint_waiver.vlt rtl/*.sv
 ## 関連リソース（完全オフライン / 商用EDA不要）
 
 - **スポットRTL監査（BOOTH ¥39,800）**：既存 RTL の `-Wall` 警告トリアージ・負テスト・再現 Makefile 一式を固定単価で納品します。  
-  https://pepesoft.booth.pm/items/9463780
+  https://pepesoft.booth.pm/items/9463780?utm_source=zenn&utm_medium=article_cta&utm_campaign=verilator5_wall_triage
 - **サンプル監査レポート（APB3 / AXI4-Lite）**：  
   https://dev-automation-portfolio.pages.dev/sample_apb3_axi4lite_audit_report_ja
 - **Verilator 5 + cocotb 実践ガイド（Zenn Book・¥2,900）**：  
-  https://zenn.dev/bikabun06/books/verilator5-cocotb-ci-guide
+  https://zenn.dev/bikabun06/books/verilator5-cocotb-ci-guide?utm_source=zenn&utm_medium=article_cta&utm_campaign=verilator5_wall_triage
 - **OSS 検証スターター（GitHub・MIT）**：  
   https://github.com/bikabun09/verilator5-ci-lite

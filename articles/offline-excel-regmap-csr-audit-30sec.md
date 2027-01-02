@@ -156,8 +156,8 @@ Verilator lint exited with status 0
 
 - [RegMap 16レジスタ検証・比較ページ](https://dev-automation-portfolio.pages.dev/verilator_ci_framework_ja)
 - [商用EDA・クラウドAI vs 閉域網買い切り比較（5万円未満決裁）](https://dev-automation-portfolio.pages.dev/commercial_eda_cloud_ai_vs_airgap_rtl_ja)
-- [RegMap Team License（BOOTH 9591180・¥19,800）](https://pepesoft.booth.pm/items/9591180)
-- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943)
+- [RegMap Team License（BOOTH 9591180・¥19,800）](https://pepesoft.booth.pm/items/9591180?utm_source=zenn&utm_medium=article_cta&utm_campaign=offline_excel_regmap_csr)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=offline_excel_regmap_csr)
 
 ## チェックリスト（導入初日）
 

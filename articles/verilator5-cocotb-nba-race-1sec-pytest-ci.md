@@ -218,12 +218,12 @@ make bug    # -DBUG_DROP_ACK 注入時に SVA_TIMEOUT で非ゼロ終了を検�
 ## 5. さらに深く学ぶ・社内導入するための関連リソース
 
 - **実務ハンドブック（第3章 無料公開中）**：
-  [Verilator 5 + UVM + cocotb 実務ハンドブック（Zenn Book・¥2,900）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook)
+  [Verilator 5 + UVM + cocotb 実務ハンドブック（Zenn Book・¥2,900）](https://zenn.dev/bikabun06/books/verilator5-uvm-cocotb-handbook?utm_source=zenn&utm_medium=article_cta&utm_campaign=cocotb_nba_race_ci)
 - **検証済み OSS スターター（MIT・無料）**：
   [bikabun09/verilator5-ci-lite（GitHub）](https://github.com/bikabun09/verilator5-ci-lite)
 - **そのまま使える商用オフライン検証スイート（BOOTH・稟議見積対応）**：
-  - [Pro #1 AXI4-Lite/APB3 本番CIフレームワーク（BOOTH）](https://pepesoft.booth.pm/items/9551182)
-  - [国内法人一括スイート（Pro #1〜#3 収録・¥49,800）](https://pepesoft.booth.pm/items/9579943)
+  - [Pro #1 AXI4-Lite/APB3 本番CIフレームワーク（BOOTH）](https://pepesoft.booth.pm/items/9551182?utm_source=zenn&utm_medium=article_cta&utm_campaign=cocotb_nba_race_ci)
+  - [国内法人一括スイート（Pro #1〜#3 収録・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=cocotb_nba_race_ci)
 - **稟議・情シス確認用資料（1ページ `.txt`）**：
   [オフライン調達・無通信ポリシーシート](https://dev-automation-portfolio.pages.dev/assets/corporate_expense_airgap_kit.txt)
 

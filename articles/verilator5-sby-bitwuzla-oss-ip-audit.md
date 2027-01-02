@@ -291,5 +291,5 @@ A. 公開OSSであれば補助的に利用できますが、NDA対象RTLでは�
 ## 関連デモ・国内法人一括導入（任意・買い切り）
 - [Verilator 5 CI フレームワーク詳細・デモ（日本語）](https://dev-automation-portfolio.pages.dev/verilator_ci_framework_ja)
 - [商用EDA・クラウドAI vs 閉域網買い切り比較](https://dev-automation-portfolio.pages.dev/commercial_eda_cloud_ai_vs_airgap_rtl_ja)
-- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943)
+- [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=oss_ip_audit)
 - [事前稟議書・PDF見積・インボイス70%経過措置案内](https://dev-automation-portfolio.pages.dev/corporate_justification_ja)
