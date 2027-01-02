@@ -3,7 +3,7 @@ title: "Verilator 5 + SymbiYosys + Bitwuzla によるエアギャップ外部RTL
 emoji: "🛡️"
 type: "tech"
 topics: ["verilator", "verilog", "systemverilog", "fpga", "ci"]
-published: false
+published: true
 ---
 
 ## はじめに：なぜクラウドLLMに頼らない「決定論的RTL監査」が必要なのか
@@ -289,7 +289,7 @@ A. 公開OSSであれば補助的に利用できますが、NDA対象RTLでは�
 
 ---
 ## 関連デモ・国内法人一括導入（任意・買い切り）
-- [Verilator 5 CI フレームワーク詳細・デモ（日本語）](https://dev-automation-portfolio.pages.dev/verilator_ci_framework_ja)
+- [Verilator 5 CI フレームワーク詳細・デモ（日本語）](https://dev-automation-portfolio.pages.dev/rtl_signoff_suite_ja?utm_source=zenn&utm_medium=article&utm_campaign=sby_audit)
 - [商用EDA・クラウドAI vs 閉域網買い切り比較](https://dev-automation-portfolio.pages.dev/commercial_eda_cloud_ai_vs_airgap_rtl_ja)
 - [国内法人一括スイート（BOOTH 9579943・¥49,800）](https://pepesoft.booth.pm/items/9579943?utm_source=zenn&utm_medium=article_cta&utm_campaign=oss_ip_audit)
 - [事前稟議書・PDF見積・インボイス70%経過措置案内](https://dev-automation-portfolio.pages.dev/corporate_justification_ja)
